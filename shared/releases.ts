@@ -2,6 +2,12 @@
 export type Release = { date: string; sha?: string; title: string; notes: string[] };
 
 export const RELEASES: Release[] = [
+  { date: "2026-11-22", title: "Moderation: clear choices for duplicate listings", notes: [
+    "A new listing the AI flags as a duplicate now shows Combine, Add as separate location and Send to <original author> instead of Approve / Deny.",
+    "Combine: the copy comes down, its ratings move to the original (unless that crew member already rated it), and the original's empty address, website, description or crew tip is filled in from the copy. Separate location: it goes live. Send to the original author works as before (they decide from their Logbook).",
+    "Edits to live listings flagged as duplicates keep Approve / Deny edit.",
+    "Rollback: redeploy ed9c5a7.",
+  ] },
   { date: "2026-11-18", title: "Log a past visit when a check-in can't verify; Rate this spot right there", notes: [
     "From Gabrielle's feedback #80 (tried to check in at a restaurant after leaving). When a check-in at a listing fails for distance, a rough fix or no location, the member can Log a past visit: today, yesterday or up to 7 days back (POST /api/checkins/past). Open to all members, no switch: it adds an option and changes nothing that already works.",
     "Stored as a check-in with checkins.verified = false (new column, default true for all existing rows; logged_at records when it was logged). Private, no points, at most 10 a day, and a second visit within 20 hours of another at the same listing is treated as the same one. A real check-in later that day upgrades the logged visit to verified.",

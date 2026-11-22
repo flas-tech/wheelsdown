@@ -640,35 +640,57 @@ function AiFixPanel({ kind, id, onDone }: { kind: "spot" | "review"; id: number;
 
 type DupInfo = { candidates: { id: number; name: string; address: string; ownerId: number | null; owner: string | null; ownerHasEmail: boolean; sameOwner: boolean }[];
   notice: { id: number; status: string; decision: string; createdAt: number; originalId: number; owner: string } | null };
-/** Duplicates: send the question to whoever posted the original listing. */
-function DuplicatePanel({ spotId, info, onDone }: { spotId: number; info?: DupInfo; onDone: () => void }) {
+/**
+ * Duplicates (new listings): Combine into the original, Add as a separate location, or send it to the original
+ * listing's author to decide. Approve / Deny are hidden for these; edits flagged as duplicates keep them.
+ */
+function DuplicatePanel({ spotId, info, onDone, busy, recheck }: { spotId: number; info?: DupInfo; onDone: () => void; busy: boolean; recheck?: () => void }) {
   const { toast } = useToast();
   const [pick, setPick] = useState<number | null>(null);
+  const errText = (e: Error) => e.message.replace(/^\d+:\s*/, "").replace(/^\{"message":"(.*)"\}$/, "$1");
   const ask = useMutation({
     mutationFn: async (originalId: number) => (await adm("POST", `/api/admin/moderation/spot/${spotId}/ask-owner`, { originalId })).json() as Promise<{ owner: string; emailed: boolean }>,
-    onSuccess: (r) => { onDone(); toast({ title: `Asked ${r.owner}`, description: r.emailed ? "It's on their Logbook, and they were emailed." : "It's on their Logbook." }); },
-    onError: (e: Error) => toast({ title: "Couldn't ask", description: e.message.replace(/^\d+:\s*/, "").replace(/^\{"message":"(.*)"\}$/, "$1"), variant: "destructive" }),
+    onSuccess: (r) => { onDone(); toast({ title: `Sent to ${r.owner}`, description: r.emailed ? "It's on their Logbook, and they were emailed." : "It's on their Logbook." }); },
+    onError: (e: Error) => toast({ title: "Couldn't send it", description: errText(e), variant: "destructive" }),
   });
-  if (!info) return null;
-  const n = info.notice;
-  if (n?.status === "open") return <p className="w-full rounded-lg bg-orange-500/10 px-2.5 py-2 text-xs" data-testid={`text-dup-waiting-${spotId}`}>Waiting on <span className="font-semibold">{n.owner}</span> (original poster) since {ago(n.createdAt)}. You can still Approve or Deny it yourself.</p>;
-  const cands = info.candidates;
-  if (!cands.length) return <p className="w-full text-xs text-muted-foreground">No matching live listing found at this airport. Approve or deny it yourself.</p>;
-  const sel = cands.find((c) => c.id === (pick ?? cands[0].id))!;
+  const decide = useMutation({
+    mutationFn: async (v: { decision: "combine" | "separate"; originalId?: number }) => (await adm("POST", `/api/admin/moderation/spot/${spotId}/duplicate`, v)).json() as Promise<{ decision: string; moved?: number; filled?: string[] }>,
+    onSuccess: (r) => {
+      onDone();
+      if (r.decision === "separate") return toast({ title: "Added as a separate location", description: "It's live." });
+      const bits = [r.moved ? `${r.moved} rating${r.moved === 1 ? "" : "s"} moved over` : "", r.filled?.length ? `filled in the original's ${r.filled.map((f) => FIELD_LABEL[f]?.toLowerCase() || f).join(", ")}` : ""].filter(Boolean);
+      toast({ title: "Combined", description: bits.length ? `The copy is down; ${bits.join(", ")}.` : "The copy is down." });
+    },
+    onError: (e: Error) => toast({ title: "Didn't go through", description: errText(e), variant: "destructive" }),
+  });
+  const working = busy || ask.isPending || decide.isPending;
+  const n = info?.notice;
+  const cands = info?.candidates || [];
+  const sel = cands.length ? cands.find((c) => c.id === (pick ?? cands[0].id))! : null;
   return (
-    <div className="w-full rounded-lg border border-border p-2.5 space-y-2" data-testid={`panel-dup-${spotId}`}>
+    <div className="w-full space-y-2" data-testid={`panel-dup-${spotId}`}>
+      {n?.status === "open" && <p className="rounded-lg bg-orange-500/10 px-2.5 py-2 text-xs" data-testid={`text-dup-waiting-${spotId}`}>Waiting on <span className="font-semibold">{n.owner}</span> (original author) since {ago(n.createdAt)}. You can still decide it here.</p>}
       {n?.status === "resolved" && n.decision === "unsure" && <p className="text-xs text-orange-700 dark:text-orange-300">{n.owner} wasn't sure, so it's your call.</p>}
-      <label className="block text-xs">
-        <span className="font-semibold">Duplicate of</span>
-        <select value={sel.id} onChange={(e) => setPick(Number(e.target.value))} className="mt-1 block h-9 w-full rounded-lg border border-border bg-background px-2 text-sm" data-testid={`select-dup-original-${spotId}`}>
-          {cands.map((c) => <option key={c.id} value={c.id}>{c.name}{c.address ? ` · ${c.address}` : ""} · {c.owner ? `by ${c.owner}` : "no owner"}</option>)}
-        </select>
-      </label>
-      {sel.ownerId
-        ? <button className={btnPrimary} disabled={ask.isPending} onClick={() => ask.mutate(sel.id)} data-testid={`button-ask-owner-${spotId}`}><UserCheck className="h-4 w-4" />Ask {sel.owner} to decide</button>
-        : <p className="text-xs text-muted-foreground">The original has no owner to ask. Approve or deny it yourself.</p>}
-      {sel.sameOwner && <p className="text-[11px] text-muted-foreground">The same member posted both.</p>}
-      <p className="text-[11px] text-muted-foreground">They'll see both listings on their Logbook{sel.ownerHasEmail ? " and get an email" : ""}, and choose: same place (the copy comes down and its ratings move to the original), different places (both stay), or not sure (back to you).</p>
+      {sel ? (
+        <label className="block text-xs">
+          <span className="font-semibold">Duplicate of</span>
+          <select value={sel.id} onChange={(e) => setPick(Number(e.target.value))} className="mt-1 block h-9 w-full rounded-lg border border-border bg-background px-2 text-sm" data-testid={`select-dup-original-${spotId}`}>
+            {cands.map((c) => <option key={c.id} value={c.id}>{c.name}{c.address ? ` · ${c.address}` : ""} · {c.owner ? `by ${c.owner}` : "no owner"}</option>)}
+          </select>
+        </label>
+      ) : info && <p className="text-xs text-muted-foreground">No matching live listing found at this airport, so there's nothing to combine it with.</p>}
+      <div className="flex flex-wrap gap-2">
+        {sel && <button className={approveBtn} disabled={working} onClick={() => decide.mutate({ decision: "combine", originalId: sel.id })} data-testid={`button-dup-combine-${spotId}`}>Combine</button>}
+        <button className={btnPrimary} disabled={working} onClick={() => decide.mutate({ decision: "separate" })} data-testid={`button-dup-separate-${spotId}`}>Add as separate location</button>
+        {sel?.ownerId && n?.status !== "open" && <button className={btn} disabled={working} onClick={() => ask.mutate(sel.id)} data-testid={`button-ask-owner-${spotId}`}><UserCheck className="h-4 w-4" />Send to {sel.owner}</button>}
+        {recheck && <button className={btn} disabled={working} onClick={recheck}>Re-run AI</button>}
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        Combine: this copy comes down, its ratings move to {sel ? sel.name : "the original"}, and any address, website, description or crew tip the original is missing is filled in from it.
+        {" "}Separate location: it goes live as its own listing.
+        {sel?.ownerId && n?.status !== "open" ? ` Send to ${sel.owner}: the original author decides from their Logbook${sel.ownerHasEmail ? " (and gets an email)" : ""}.` : ""}
+        {sel?.sameOwner ? " The same member posted both." : ""}
+      </p>
     </div>
   );
 }
@@ -766,14 +788,14 @@ function ModerationQueue() {
                 </div>
                 {s.modNote && <p className="text-xs"><span className="font-semibold">AI says:</span> {NOTE(s.modNote)}</p>}
                 {edit ? <Diff before={before} after={changed} /> : <p className="text-xs text-muted-foreground line-clamp-3">{s.description || "No description"}{s.address ? ` · ${s.address}` : ""}{s.website ? ` · ${s.website}` : ""}</p>}
-                {s.modState !== "checking" && (
+                {s.modState !== "checking" && PROBLEM(s.modNote) === "duplicate" && !edit && s.status !== "rejected" ? (
+                  <DuplicatePanel spotId={s.id} info={extras?.duplicates?.[s.id]} onDone={done} busy={busy} recheck={data.ai ? () => act.mutate({ kind: "spot", id: s.id, action: "recheck" }) : undefined} />
+                ) : s.modState !== "checking" && (
                   <div className="flex flex-wrap gap-2">
                     <button className={approveBtn} disabled={busy} onClick={() => act.mutate({ kind: "spot", id: s.id, action: "approve" })} data-testid={`button-mod-approve-spot-${s.id}`}>Approve</button>
                     <button className={denyBtn} disabled={busy} onClick={() => act.mutate({ kind: "spot", id: s.id, action: "reject" })} data-testid={`button-mod-reject-spot-${s.id}`}>{edit ? "Deny edit" : "Deny"}</button>
                     <button className={btn} disabled={busy || !data.ai} onClick={() => act.mutate({ kind: "spot", id: s.id, action: "recheck" })}>Re-run AI</button>
-                    {PROBLEM(s.modNote) === "duplicate"
-                      ? <DuplicatePanel spotId={s.id} info={extras?.duplicates?.[s.id]} onDone={done} />
-                      : s.modNote && data.ai && <AiFixPanel kind="spot" id={s.id} onDone={done} />}
+                    {s.modNote && data.ai && PROBLEM(s.modNote) !== "duplicate" && <AiFixPanel kind="spot" id={s.id} onDone={done} />}
                   </div>
                 )}
               </article>

@@ -174,6 +174,50 @@ export function registerModFix(app: Express, o: { requireAdmin: Mw; requireUser:
     res.json({ ok: true, id: row.id, owner: owner.displayName, emailed });
   });
 
+  /**
+   * The copy's ratings move to the original (unless that crew member already rated the original). With fill, the original
+   * also takes the copy's address, website, description and crew tip where its own are empty. Returns the moved rating ids.
+   */
+  async function combineInto(dup: Spot, orig: Spot, fill: boolean) {
+    const already = new Set((await db().execute(sql`SELECT user_id FROM reviews WHERE spot_id = ${orig.id} AND user_id IS NOT NULL`)).rows.map((r: any) => r.user_id));
+    const moved = (await db().execute(sql`SELECT id, user_id FROM reviews WHERE spot_id = ${dup.id}`)).rows.filter((r: any) => r.user_id == null || !already.has(r.user_id)).map((r: any) => Number(r.id));
+    if (moved.length) await db().execute(sql`UPDATE reviews SET spot_id = ${orig.id} WHERE id = ANY(${sql.raw("ARRAY[" + moved.join(",") + "]::int[]")})`);
+    const filled: string[] = [];
+    if (fill) {
+      const patch: Record<string, any> = {};
+      for (const k of ["address", "website", "description", "crewTip"] as const) {
+        if (!String((orig as any)[k] || "").trim() && String((dup as any)[k] || "").trim()) { patch[k] = (dup as any)[k]; filled.push(k); }
+      }
+      if (patch.address && orig.lat == null && dup.lat != null) { patch.lat = dup.lat; patch.lng = dup.lng; }
+      if (filled.length) await storage.updateSpot(orig.id, patch as any);
+    }
+    return Object.assign(moved, { filled });
+  }
+
+  /** Admin's call on a duplicate: combine it into the original, or publish it as a separate location. */
+  app.post("/api/admin/moderation/spot/:id/duplicate", o.requireAdmin, async (req, res) => {
+    const decision = String(req.body?.decision || "");
+    if (!["combine", "separate"].includes(decision)) return res.status(400).json({ message: "decision combine|separate" });
+    const dup = await storage.rawSpot(Number(req.params.id));
+    if (!dup) return res.status(404).json({ message: "Not found" });
+    if (dup.pendingEdit) return res.status(400).json({ message: "This is an edit to a live listing. Approve or deny the edit." });
+    if (dup.status === "live" || dup.status === "rejected") return res.status(400).json({ message: "This one was already decided" });
+    if (decision === "separate") {
+      await storage.setSpotMod(dup.id, { status: "live", modState: "approved", modNote: "", modAttempts: 0 });
+      await closeDuplicateNotices(dup.id, "admin_separate");
+      await storage.logMod({ kind: "spot", targetId: dup.id, actor: "admin", action: "approve", problem: "duplicate", reason: o.byAdmin(req, "Not a duplicate: added as a separate location") });
+      return res.json({ ok: true, decision });
+    }
+    const orig = await storage.rawSpot(Number(req.body?.originalId));
+    if (!orig || orig.status !== "live" || orig.id === dup.id) return res.status(404).json({ message: "Pick the original listing" });
+    const moved = await combineInto(dup, orig, true);
+    await storage.setSpotMod(dup.id, { status: "rejected", modState: "rejected", pendingEdit: null, modNote: `[duplicate] Combined with ${orig.name}, which was already listed. Rate that listing instead.` });
+    await closeDuplicateNotices(dup.id, "admin_combine");
+    const bits = [moved.length ? `${moved.length} rating${moved.length === 1 ? "" : "s"} moved` : "", moved.filled.length ? `filled in ${moved.filled.join(", ")}` : ""].filter(Boolean).join("; ");
+    await storage.logMod({ kind: "spot", targetId: dup.id, actor: "admin", action: "reject", problem: "duplicate", reason: o.byAdmin(req, `Combined into ${orig.name} (#${orig.id})${bits ? `: ${bits}` : ""}`) });
+    res.json({ ok: true, decision, originalId: orig.id, moved: moved.length, filled: moved.filled });
+  });
+
   // ---------- the owner's side ----------
   app.get("/api/me/notices", o.requireUser, async (req, res) => {
     const me = (req as any).user as { id: number };
@@ -194,10 +238,7 @@ export function registerModFix(app: Express, o: { requireAdmin: Mw; requireUser:
     if (!orig || !dup) { await db().execute(sql`UPDATE notices SET status = 'closed', decision = 'gone', resolved_at = ${Date.now()} WHERE id = ${n.id}`); return res.json({ ok: true }); }
     const who = me.displayName || "The original poster";
     if (decision === "same") {
-      // the copy comes down; ratings on it move to the original unless that crew member already rated the original
-      const already = new Set((await db().execute(sql`SELECT user_id FROM reviews WHERE spot_id = ${orig.id} AND user_id IS NOT NULL`)).rows.map((r: any) => r.user_id));
-      const moved = (await db().execute(sql`SELECT id, user_id FROM reviews WHERE spot_id = ${dup.id}`)).rows.filter((r: any) => r.user_id == null || !already.has(r.user_id)).map((r: any) => Number(r.id));
-      if (moved.length) await db().execute(sql`UPDATE reviews SET spot_id = ${orig.id} WHERE id = ANY(${sql.raw("ARRAY[" + moved.join(",") + "]::int[]")})`);
+      const moved = await combineInto(dup, orig, false);
       await storage.setSpotMod(dup.id, { status: "rejected", modState: "rejected", pendingEdit: null, modNote: `[duplicate] ${who} confirmed this is the same place as ${orig.name}, which is already listed. Rate that listing instead.` });
       await storage.logMod({ kind: "spot", targetId: dup.id, actor: "owner", action: "reject", problem: "duplicate", reason: `${who} (original poster): same place as ${orig.name}${moved.length ? `; ${moved.length} rating${moved.length === 1 ? "" : "s"} moved to it` : ""}` });
     } else if (decision === "different") {
