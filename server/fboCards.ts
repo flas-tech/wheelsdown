@@ -53,7 +53,7 @@ export async function fbosAt(icaos: string[], src: "brief" | "crewup"): Promise<
   if (!codes.length) return out;
   const list = sql.join(codes.map((c) => sql`${c}`), sql`, `);
   const accts = await rows(sql`SELECT id, name, icao, slug, phone, website FROM fbo_accounts
-    WHERE status = 'active' AND verified_at IS NOT NULL AND UPPER(icao) IN (${list}) ORDER BY name`).catch(() => []);
+    WHERE status = 'active' AND verified_at IS NOT NULL AND reviewed_at IS NOT NULL AND UPPER(icao) IN (${list}) ORDER BY name`).catch(() => []);
   if (!accts.length) return out;
   const ids = sql.join(accts.map((a) => sql`${num(a.id)}`), sql`, `);
   const [intel, offers, recs] = await Promise.all([
@@ -92,7 +92,7 @@ export function registerFboCards(app: Express, o: { userOf: (req: Request) => Pr
   });
 
   app.get("/api/admin/fbo-cards", o.requireAdmin, async (_req, res) => {
-    const n = (await rows(sql`SELECT COUNT(*) AS n, COUNT(DISTINCT icao) AS a FROM fbo_accounts WHERE status = 'active' AND verified_at IS NOT NULL`).catch(() => []))[0];
+    const n = (await rows(sql`SELECT COUNT(*) AS n, COUNT(DISTINCT icao) AS a FROM fbo_accounts WHERE status = 'active' AND verified_at IS NOT NULL AND reviewed_at IS NOT NULL`).catch(() => []))[0];
     res.json({ audience: await fboCardsAudience(), fbos: num(n?.n), airports: num(n?.a) });
   });
   app.put("/api/admin/fbo-cards", o.requireAdmin, async (req, res) => {

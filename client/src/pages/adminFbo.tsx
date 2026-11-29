@@ -1,5 +1,5 @@
 /** Admin: FBO portal beta. Create invite-only FBO accounts, watch how each one is used, and pause anything abusive. */
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Plus, ExternalLink, AlertTriangle, Pause, Play, Trash2, Copy, ChevronRight, ArrowLeft, Loader2 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
@@ -18,7 +18,7 @@ type Row = {
   id: number; slug: string; name: string; icao: string; airportName: string; status: string; createdAt: number; createdBy: string; publicUrl: string;
   lastActiveAt: number | null; lastLoginAt: number | null; usersActive: number; usersInvited: number; places: number; favorites: number; offersActive: number; intel: number;
   ads: number; adsActive: number; adImpressions: number; adClicks: number; views7: number; views30: number; qr30: number; devices30: number; edits24: number; prints: number; imports: number;
-  addedSpots: number; referrals: number; ownerEmail: string; signupRef: string; verified: boolean; signupSource: string;
+  addedSpots: number; referrals: number; ownerEmail: string; signupRef: string; verified: boolean; reviewed: boolean; signupSource: string;
   flags: string[]; idle: boolean;
 };
 type List = { adsServing: boolean; signupOpen: boolean; signupUrl: string; fboUrl: string; accounts: Row[] };
@@ -28,12 +28,18 @@ export function FboAdminPanel({ api }: { api: AdmApi }) {
   const { data, isLoading } = useQuery<List>({ queryKey: ["/api/admin/fbo"], queryFn: admGet("/api/admin/fbo"), refetchInterval: 60_000 });
   const [open, setOpen] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
+  const [q, setQ] = useState("");
+  const [only, setOnly] = useState<"all" | "unconfirmed" | "flagged">("all");
   const { toast } = useToast();
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["/api/admin/fbo"] });
   const signup = useMutation({ mutationFn: async (v: boolean) => (await adm("PUT", "/api/admin/fbo-settings", { signupOpen: v })).json(), onSuccess: refresh });
   const serving = useMutation({ mutationFn: async (v: boolean) => (await adm("PUT", "/api/admin/fbo-settings", { adsServing: v })).json(), onSuccess: refresh });
   if (open != null) return <FboDetail api={api} id={open} onBack={() => { setOpen(null); refresh(); }} />;
-  const rows = data?.accounts || [];
+  const all = data?.accounts || [];
+  const needle = q.trim().toLowerCase();
+  const rows = all.filter((r) => (!needle || [r.name, r.icao, r.slug, r.ownerEmail].some((x) => (x || "").toLowerCase().includes(needle)))
+    && (only === "all" || (only === "unconfirmed" ? !r.reviewed : r.flags.length > 0)));
+  const unconfirmed = all.filter((r) => !r.reviewed).length;
   const tot = rows.reduce((m, r) => ({ views: m.views + r.views30, qr: m.qr + r.qr30, imp: m.imp + r.adImpressions, places: m.places + r.places }), { views: 0, qr: 0, imp: 0, places: 0 });
   return (
     <div className="space-y-4">
@@ -63,6 +69,15 @@ export function FboAdminPanel({ api }: { api: AdmApi }) {
 
       {creating && <CreateForm api={api} onDone={() => { setCreating(false); refresh(); }} />}
 
+      {all.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <input className={inputCls + " max-w-xs"} placeholder="Search name, airport or email" value={q} onChange={(e) => setQ(e.target.value)} data-testid="input-fbo-search" />
+          {([["all", `All (${all.length})`], ["unconfirmed", `Not confirmed (${unconfirmed})`], ["flagged", `Flagged (${all.filter((r) => r.flags.length).length})`]] as const).map(([k, l]) => (
+            <button key={k} type="button" aria-pressed={only === k} onClick={() => setOnly(k)} className={cn("h-8 rounded-full border px-3 text-xs font-medium", only === k ? "border-primary bg-primary/15" : "border-border text-muted-foreground hover-elevate")} data-testid={`button-fbo-filter-${k}`}>{l}</button>
+          ))}
+        </div>
+      )}
+
       {isLoading ? <Loader2 className="h-5 w-5 animate-spin" /> : !rows.length ? (
         <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">No FBO accounts yet. Create one to invite an FBO into the beta.</p>
       ) : (
@@ -74,7 +89,7 @@ export function FboAdminPanel({ api }: { api: AdmApi }) {
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id} className="cursor-pointer border-b border-border last:border-0 align-top hover:bg-muted/40" onClick={() => setOpen(r.id)} data-testid={`row-fbo-${r.id}`}>
-                  <td className="px-3 py-2.5"><p className="font-medium">{r.name}</p><p className="text-xs text-muted-foreground">{r.icao} · /f/{r.slug}</p><p className="text-[11px] text-muted-foreground">{r.signupSource === "self" ? "Self sign-up" : "Admin invite"}{r.signupRef ? ` · via ${r.signupRef}` : ""}{r.ownerEmail ? ` · ${r.ownerEmail}` : ""}</p>{!r.verified && <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">Email not confirmed</p>}</td>
+                  <td className="px-3 py-2.5"><p className="font-medium">{r.name}</p><p className="text-xs text-muted-foreground">{r.icao} · /f/{r.slug}</p><p className="text-[11px] text-muted-foreground">{r.signupSource === "self" ? "Self sign-up" : "Admin invite"}{r.signupRef ? ` · via ${r.signupRef}` : ""}{r.ownerEmail ? ` · ${r.ownerEmail}` : ""}</p>{!r.verified && <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">Email not confirmed</p>}{r.verified && !r.reviewed && <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">Business not confirmed</p>}</td>
                   <td className="px-3 py-2.5"><span className={cn("rounded px-1.5 py-0.5 text-[11px] font-semibold", r.status === "active" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400" : "bg-destructive/15 text-destructive")}>{r.status === "active" ? "Active" : "Paused"}</span>{r.idle && <p className="mt-1 text-[11px] text-muted-foreground">Never signed in</p>}</td>
                   <td className="px-3 py-2.5 tabular">{r.usersActive}{r.usersInvited ? <span className="text-xs text-muted-foreground"> +{r.usersInvited} invited</span> : null}</td>
                   <td className="px-3 py-2.5 text-xs">{ago(r.lastActiveAt || r.lastLoginAt)}</td>
@@ -91,6 +106,7 @@ export function FboAdminPanel({ api }: { api: AdmApi }) {
           </table>
         </div>
       )}
+      {!rows.length && all.length > 0 && <p className="text-center text-xs text-muted-foreground">No accounts match.</p>}
       <p className="text-[11px] text-muted-foreground">Views count each device once per day per source (QR scan or shared link); bots, link previews and admin requests are excluded. Flags are prompts to look, not proof of misuse.</p>
     </div>
   );
@@ -142,8 +158,12 @@ function FboDetail({ api, id, onBack }: { api: AdmApi; id: number; onBack: () =>
     <div className="space-y-4">
       <button className={btn} onClick={onBack}><ArrowLeft className="h-4 w-4" />All FBO accounts</button>
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div><h2 className="text-lg font-semibold">{a.name}</h2><p className="text-xs text-muted-foreground">{a.icao}{a.airportName ? ` · ${a.airportName}` : ""} · created {when(a.createdAt)} · <a className="underline" href={a.publicUrl} target="_blank" rel="noreferrer">crew page <ExternalLink className="inline h-3 w-3" /></a></p></div>
-        <div className="flex gap-2">
+        <div><h2 className="text-lg font-semibold">{a.name}</h2><p className="text-xs text-muted-foreground">{a.icao}{a.airportName ? ` · ${a.airportName}` : ""} · created {when(a.createdAt)} · <a className="underline" href={a.publicUrl} target="_blank" rel="noreferrer">crew page <ExternalLink className="inline h-3 w-3" /></a></p>
+          <p className="mt-1 text-xs">{a.verified ? "Email confirmed" : <span className="font-semibold text-amber-700 dark:text-amber-400">Email not confirmed</span>} · {a.reviewed ? "Business confirmed by Wheelsdown" : <span className="font-semibold text-amber-700 dark:text-amber-400">Business not confirmed: no trip-sheet card or ads yet</span>}{a.website ? <> · <a className="underline" href={a.website} target="_blank" rel="noreferrer">{a.website}</a></> : null}{a.phone ? ` · ${a.phone}` : ""}</p></div>
+        <div className="flex flex-wrap gap-2">
+          {a.reviewed
+            ? <button className={btn} onClick={() => { if (confirm(`Withdraw confirmation of ${a.name}? Its trip-sheet card and ads stop until you confirm it again. Its crew page stays up, marked as not confirmed.`)) act.mutate({ method: "PATCH", url: `/api/admin/fbo/${id}`, body: { reviewed: false } }); }} data-testid="button-fbo-unreview">Withdraw confirmation</button>
+            : <button className={btnPrimary} onClick={() => { if (confirm(`Confirm ${a.name} is a real FBO at ${a.icao} and the owner works there? Its trip-sheet card and ads can then run.`)) act.mutate({ method: "PATCH", url: `/api/admin/fbo/${id}`, body: { reviewed: true } }); }} data-testid="button-fbo-review">Confirm business</button>}
           {a.status === "active"
             ? <button className={btn} onClick={() => { if (confirm(`Pause ${a.name}? Their crew page goes offline, their ads stop and everyone is signed out.`)) act.mutate({ method: "PATCH", url: `/api/admin/fbo/${id}`, body: { status: "suspended" } }); }} data-testid="button-fbo-pause"><Pause className="h-4 w-4" />Pause account</button>
             : <button className={btnPrimary} onClick={() => act.mutate({ method: "PATCH", url: `/api/admin/fbo/${id}`, body: { status: "active" } })} data-testid="button-fbo-resume"><Play className="h-4 w-4" />Resume account</button>}
@@ -185,6 +205,12 @@ function FboDetail({ api, id, onBack }: { api: AdmApi; id: number; onBack: () =>
           <table className="w-full text-xs"><tbody>{events.map((e: any, i: number) => <tr key={i} className="border-t border-border first:border-0"><td className="whitespace-nowrap py-1 pr-3 text-muted-foreground">{when(e.at)}</td><td className="pr-3 font-medium">{e.kind}</td><td className="pr-3">{e.actor}</td><td className="text-muted-foreground">{e.detail}</td></tr>)}</tbody></table>
           {!events.length && <p className="text-xs text-muted-foreground">No activity yet.</p>}
         </div>
+      </section>
+      <section className="rounded-xl border border-card-border bg-card p-3">
+        <p className="mb-2 text-sm font-semibold">FBO intel ({(data.intel || []).length})</p>
+        {!(data.intel || []).length ? <p className="text-xs text-muted-foreground">None posted.</p> : (
+          <div className="max-h-72 space-y-1.5 overflow-y-auto text-xs">{(data.intel as any[]).map((i) => <div key={i.field} className="border-t border-border pt-1.5 first:border-0 first:pt-0"><p className="font-medium">{i.label} <span className="font-normal text-muted-foreground">· {when(i.updatedAt)}{i.updatedBy ? ` by ${i.updatedBy}` : ""}</span></p><p className="whitespace-pre-wrap text-muted-foreground">{i.value}</p></div>)}</div>
+        )}
       </section>
       <section className="rounded-xl border border-card-border bg-card p-3">
         <p className="mb-2 text-sm font-semibold">Recommendations ({data.places.length})</p>

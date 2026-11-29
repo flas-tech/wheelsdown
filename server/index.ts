@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import helmet from "helmet";
 import { storage } from "./storage";
 import { closeDb, dbKind } from "./db";
-import { installOps, logRequestError, recordRelease } from "./ops";
+import { installOps, logRequestError, recordRelease, redactPath } from "./ops";
 
 const app = express();
 const PROD = process.env.NODE_ENV === "production";
@@ -68,7 +68,7 @@ export function log(message: string, source = "express") {
 
 app.use((req, res, next) => {
   const start = Date.now();
-  const path = req.path;
+  const path = redactPath(req.path);
   let capturedJsonResponse: Record<string, any> | undefined = undefined;
 
   const originalResJson = res.json;
@@ -82,7 +82,7 @@ app.use((req, res, next) => {
     if (path.startsWith("/api")) {
       let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
       // Never log bodies in production (they can contain session tokens and personal data)
-      if (capturedJsonResponse && !PROD && !/^\/api\/(auth|me)/.test(path)) {
+      if (capturedJsonResponse && !PROD && !/^\/api\/(auth|me|fbo)/.test(path)) {
         logLine += ` :: ${JSON.stringify(capturedJsonResponse).slice(0, 300)}`;
       }
 

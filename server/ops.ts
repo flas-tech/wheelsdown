@@ -136,7 +136,7 @@ export function installOps(app: Express) {
     res.on("finish", () => {
       const u = (req as any)._user || (req as any).user;
       if (res.statusCode >= 500 && !res.locals.errLogged)
-        void recordError({ source: "api", message: `${res.statusCode} on ${req.method} ${req.path}`, path: req.path, method: req.method, status: res.statusCode, userId: u?.id ?? null, detail: String(res.locals.errDetail || "") });
+        void recordError({ source: "api", message: `${res.statusCode} on ${req.method} ${redactPath(req.path)}`, path: redactPath(req.path), method: req.method, status: res.statusCode, userId: u?.id ?? null, detail: String(res.locals.errDetail || "") });
       const m = req.method;
       if (req.path.startsWith("/api/admin/") && m !== "GET" && m !== "HEAD" && res.statusCode < 400 && !/\/login$|\/ai-picks\/more$/.test(req.path)
         // moderation decisions, undo and AI fixes are already in the moderation log, which the Change log includes
@@ -152,11 +152,14 @@ export function installOps(app: Express) {
 }
 
 /** Server error handler hook: logs the error with its request so the generic 5xx capture doesn't double-count it. */
+/** One-time links carry their secret in the path; logs and error records get a placeholder instead. */
+export const redactPath = (p: string) => String(p || "").replace(/\/(invite|verify|reset|token|b|briefing|share)\/[^/?#]{12,}/gi, "/$1/:token");
+
 export function logRequestError(err: any, req: Request, res: Response) {
   res.locals.errLogged = true;
   if ((err?.status || err?.statusCode || 500) < 500) return;
   const u = (req as any)._user || (req as any).user;
-  void recordError({ source: "api", message: String(err?.message || err), path: req.path, method: req.method, status: err?.status || err?.statusCode || 500, userId: u?.id ?? null, detail: err?.stack || "" });
+  void recordError({ source: "api", message: String(err?.message || err), path: redactPath(req.path), method: req.method, status: err?.status || err?.statusCode || 500, userId: u?.id ?? null, detail: err?.stack || "" });
 }
 
 /** Record the running release once per deploy. */

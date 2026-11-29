@@ -2,7 +2,7 @@ import express from 'express';
 import type { Express } from 'express';
 import fs from "node:fs";
 import path from "node:path";
-import { isFboHost } from "./fbo";
+import { isFboHost, FBO_URL } from "./fbo";
 
 export function serveStatic(app: Express) {
   const distPath = path.resolve(__dirname, "public");
@@ -30,6 +30,12 @@ export function serveStatic(app: Express) {
     res.sendFile(path.resolve(distPath, "fbo.html"));
   };
   app.get(/^\/fbo-portal$/, (_req, res) => res.redirect(301, "/fbo-portal/"));
+  // getwheelsdown.com/fbo (typed from a flyer or an email) goes to the portal's sign-in, which explains the program
+  app.get(/^\/fbos?\/?$/i, (req, res) => {
+    if (isFboHost(req)) return sendFbo(res);
+    const ref = String(req.query.ref || "").replace(/[^\w.:-]/g, "").slice(0, 60);
+    res.redirect(302, `${FBO_URL()}/${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`);
+  });
   app.use("/fbo-portal", express.static(distPath, { index: false, setHeaders: (res, file) => res.setHeader("Cache-Control", /[\\/]assets[\\/]/.test(file) ? "public, max-age=31536000, immutable" : "no-cache") }));
   app.use("/fbo-portal", (_req, res) => sendFbo(res));
 

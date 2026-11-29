@@ -21,8 +21,9 @@ import { isFocus, focusCategory, matchesFocus } from "@shared/focus";
 import { cuisinesOf } from "@shared/cuisine";
 import { activitiesOf } from "@shared/activities";
 import { logChange } from "./ops";
+import { dayKey } from "./metrics";
 import { isValidCost, isPace } from "@shared/cost";
-import { FBO_CATEGORIES, FBO_LIMITS, isoDate, nameKey, type FboCategory, type FboLevel, type FboAiFind } from "@shared/fbo";
+import { FBO_CATEGORIES, FBO_LIMITS, isoDate, badDate, nameKey, type FboCategory, type FboLevel, type FboAiFind } from "@shared/fbo";
 
 type Mw = (req: Request, res: Response, next: NextFunction) => any;
 const rows = async <T = any>(q: any) => ((await db().execute(q)).rows as T[]);
@@ -119,7 +120,7 @@ export async function fboRecsForSpot(spotId: number, appUrl: string) {
     FROM fbo_recs r JOIN fbo_accounts f ON f.id = r.fbo_id
     WHERE r.spot_id = ${spotId} AND r.hidden = 0 AND f.status = 'active' AND f.verified_at IS NOT NULL ORDER BY (r.level = 'recommended') DESC, r.favorite DESC, r.updated_at DESC LIMIT 10`).catch(() => [] as any[]);
   if (!list.length) return [];
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dayKey(); // same Eastern-time cutoff as the FBO page and trip sheets
   const offers = await rows(sql`SELECT * FROM fbo_offers WHERE place_id IN (${sql.join(list.map((r) => sql`${num(r.id)}`), sql`, `)}) AND active = 1`).catch(() => [] as any[]);
   return list.map((r) => ({
     fbo: r.name, icao: r.icao, url: `${appUrl}/f/${r.slug}`, note: r.notes || "", crewRate: r.crew_rate || "", favorite: !!num(r.favorite), level: levelOf(r.level, "recommended"), updatedAt: num(r.updated_at),
@@ -214,6 +215,10 @@ export function registerFboSpots(app: Express, o: { requireFbo: Mw; writeLimit: 
     return rows(sql`SELECT id, name, category, address, lat, lng, status FROM spots WHERE icao = ${icao} AND category IN ('eat','stay','do') AND source <> 'ai'
       AND (status = 'live' OR (status = 'pending' AND fbo_id = ${num(f.id)}))`);
   };
+  /** AI lookups per account per day (each one costs money), on top of the short-term rate limit. */
+  const AI_DAILY = 40;
+  const aiCapped = async (fboId: number) => num((await one(sql`SELECT COUNT(*) AS n FROM fbo_events WHERE fbo_id = ${fboId} AND kind = 'ai_lookup' AND at > ${now() - 24 * 3600_000}`))?.n) >= AI_DAILY;
+  const capMsg = { message: `Your account has used today's ${AI_DAILY} AI lookups. Type the details in, or try again tomorrow.` };
   const fail = (res: Response, e: any) => res.status(e?.status || 500).json({ message: e?.message || "Something went wrong" });
 
   // ---- the checklist: every listing at the airport, with this FBO's recommendation if any
@@ -275,7 +280,10 @@ export function registerFboSpots(app: Express, o: { requireFbo: Mw; writeLimit: 
     const cur = await one(sql`DELETE FROM fbo_recs WHERE id = ${Number(req.params.id)} AND fbo_id = ${id} RETURNING spot_id`);
     if (cur) {
       const spotId = num(cur.spot_id);
+      // its discounts are paused, not turned into general discounts for the whole page
+      const paused = await rows(sql`UPDATE fbo_offers SET place_id = NULL, active = 0, updated_at = ${now()}, updated_by = ${c.who(req)} WHERE place_id = ${Number(req.params.id)} AND fbo_id = ${id} AND active = 1 RETURNING id`);
       await db().execute(sql`UPDATE fbo_offers SET place_id = NULL WHERE place_id = ${Number(req.params.id)} AND fbo_id = ${id}`);
+      if (paused.length) await c.event(id, "edit", c.who(req), `paused ${paused.length} discount${paused.length > 1 ? "s" : ""} for a place no longer recommended`);
       const s = await one(sql`SELECT name, source, fbo_id FROM spots WHERE id = ${spotId}`);
       let withdrawn = false;
       if (s?.source === "fbo" && num(s.fbo_id) === id) {
@@ -321,18 +329,21 @@ export function registerFboSpots(app: Express, o: { requireFbo: Mw; writeLimit: 
       const ap = await airportOf(s.icao);
       lat = null; lng = null;
       if (/\d+\s+\w/.test(address) && ap?.lat != null && ap?.lon != null) { const g = await geocodeAddress(address, { lat: ap.lat, lng: ap.lon }).catch(() => null); if (g) { lat = g.lat; lng = g.lng; } }
-      miles = h.milesFromAirport(ap, lat, lng) ?? miles;
+      // a new address that can't be located clears the old pin and distance rather than keeping the old place's numbers
+      miles = h.milesFromAirport(ap, lat, lng) ?? null;
     }
     await db().execute(sql`UPDATE spots SET name = ${name}, category = ${cat}, address = ${address}, website = ${b.website != null ? cleanUrl(b.website) : s.website},
       description = ${b.description != null ? clip(b.description, 400) : s.description}, cost_level = ${rest.costLevel}, pace = ${rest.pace}, minutes_needed = ${rest.minutesNeeded},
       lat = ${lat}, lng = ${lng}, miles_from_field = ${miles} WHERE id = ${num(s.id)}`);
-    await c.event(id, "edit", c.who(req), `edited listing ${name}`); await c.touch(id);
-    res.json({ ok: true });
+    const diff = [name !== s.name ? `name "${s.name}" -> "${name}"` : "", address !== s.address ? `address "${s.address || ""}" -> "${address}"` : "", cat !== s.category ? `type ${s.category} -> ${cat}` : ""].filter(Boolean).join("; ");
+    await c.event(id, "edit", c.who(req), `edited listing ${name}${diff ? ` (${diff})` : ""}`); await c.touch(id);
+    res.json({ ok: true, located: lat != null });
   });
 
   // AI lookup, same as crews' autofill
   app.post("/api/fbo/autofill", requireFbo, aiLimit, async (req, res) => {
     if (!AI_ENABLED) return res.status(503).json({ message: "AI lookup isn't switched on. Type the details in." });
+    if (await aiCapped(c.fid(req))) return res.status(429).json(capMsg);
     const b = req.body || {};
     const cat = (FBO_CATEGORIES as readonly string[]).includes(b.category) ? b.category : "eat";
     const name = clip(b.name, 120);
@@ -376,6 +387,7 @@ export function registerFboSpots(app: Express, o: { requireFbo: Mw; writeLimit: 
     if (!(await aiSearchOn(num(f.id)))) return res.status(404).json({ message: "Not available yet" });
     const ap = await airportOf(f.icao);
     const icao = ap?.icao || String(f.icao).toUpperCase();
+    if (await aiCapped(num(f.id))) return res.status(429).json(capMsg);
     const focus = String(req.body?.focus || "");
     const ok = focus === "local" || (FBO_CATEGORIES as readonly string[]).includes(focus) || (isFocus(focus) && !!focusCategory(focus));
     const st = await findMore(icao, ok ? focus : "");
@@ -442,42 +454,51 @@ export function registerFboSpots(app: Express, o: { requireFbo: Mw; writeLimit: 
     const pool = (await candidates(req)) as any[];
     const mine = new Map((await rows(sql`SELECT * FROM fbo_recs WHERE fbo_id = ${id}`)).map((r) => [num(r.spot_id), r]));
     let count = mine.size, added = 0, linked = 0, updated = 0, skipped = 0, offers = 0;
-    const plan: { row: number; action: "new" | "link" | "update" | "skip" | "error"; name: string; match?: string; message?: string }[] = [];
+    let offerCount = num((await one(sql`SELECT COUNT(*) AS n FROM fbo_offers WHERE fbo_id = ${id}`))?.n);
+    // The preview (dryRun) walks exactly the same steps as the import, so what it promises is what happens.
+    const plan: { row: number; action: "new" | "link" | "update" | "skip" | "error"; name: string; match?: string; message?: string; warning?: string }[] = [];
     const created: number[] = [];
     for (let i = 0; i < list.length; i++) {
       const raw = list[i] || {};
+      const row = Number.isInteger(raw._row) && raw._row > 0 ? raw._row : i + 1; // the spreadsheet's own row number
       const name = clip(raw.name, 120);
-      if (name.length < 2) { plan.push({ row: i + 1, action: "error", name, message: "No name" }); continue; }
-      if (!(FBO_CATEGORIES as readonly string[]).includes(raw.category)) { plan.push({ row: i + 1, action: "error", name, message: "Type must be restaurant, hotel or thing to do" }); continue; }
+      if (name.length < 2) { plan.push({ row, action: "error", name, message: "No name" }); continue; }
+      if (!(FBO_CATEGORIES as readonly string[]).includes(raw.category)) { plan.push({ row, action: "error", name, message: "Type must be restaurant, hotel or thing to do" }); continue; }
       const sameCat = pool.filter((p) => p.category === raw.category);
       const dup = findDuplicate({ name }, sameCat) || sameCat.find((p) => nameKey(p.name) === nameKey(name));
       const already = dup ? mine.get(num(dup.id)) : undefined;
+      let recId: number | null = null;
       if (already) {
-        if (mode === "skip") { plan.push({ row: i + 1, action: "skip", name, match: dup!.name }); skipped++; continue; }
-        plan.push({ row: i + 1, action: "update", name, match: dup!.name });
-        if (!dry) await addRec(req, num(dup!.id), { ...Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== "" && v != null)), favorite: raw.favorite ? true : !!num(already.favorite), level: raw.level || (raw.favorite ? "recommended" : undefined) });
+        if (mode === "skip") { plan.push({ row, action: "skip", name, match: dup!.name, message: "Already on your list" }); skipped++; continue; }
+        plan.push({ row, action: "update", name, match: dup!.name });
+        if (!dry) { const r = await addRec(req, num(dup!.id), { ...Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== "" && v != null)), favorite: raw.favorite ? true : !!num(already.favorite), level: raw.level || (raw.favorite ? "recommended" : undefined) }); recId = num(r.id); }
         updated++;
       } else {
-        if (count >= FBO_LIMITS.places) { plan.push({ row: i + 1, action: "error", name, message: `Over the ${FBO_LIMITS.places}-recommendation limit` }); continue; }
+        if (count >= FBO_LIMITS.places) { plan.push({ row, action: "error", name, message: `Over the ${FBO_LIMITS.places}-recommendation limit` }); continue; }
         let spotId: number;
-        if (dup) { plan.push({ row: i + 1, action: "link", name, match: dup.name }); spotId = num(dup.id); linked++; }
+        if (dup) { plan.push({ row, action: "link", name, match: dup.name }); spotId = num(dup.id); linked++; }
         else {
-          plan.push({ row: i + 1, action: "new", name }); added++;
-          if (dry) { pool.push({ id: -1 - i, name, category: raw.category, lat: null, lng: null }); count++; continue; }
-          try { const s = await createSpot(req, { ...raw, name }, false); spotId = s.id; created.push(s.id); pool.push({ id: s.id, name: s.name, category: s.category, address: s.address, lat: null, lng: null }); }
-          catch (e: any) { plan[plan.length - 1] = { row: i + 1, action: "error", name, message: e?.message || "Couldn't add" }; added--; continue; }
+          plan.push({ row, action: "new", name }); added++;
+          if (dry) { spotId = -1 - i; pool.push({ id: spotId, name, category: raw.category, lat: null, lng: null }); }
+          else {
+            try { const s = await createSpot(req, { ...raw, name }, false); spotId = s.id; created.push(s.id); pool.push({ id: s.id, name: s.name, category: s.category, address: s.address, lat: null, lng: null }); }
+            catch (e: any) { plan[plan.length - 1] = { row, action: "error", name, message: e?.message || "Couldn't add" }; added--; continue; }
+          }
         }
         count++;
-        if (dry) continue;
-        const r = await addRec(req, spotId, { ...raw, level: lv(raw) });
-        mine.set(spotId, r);
+        if (dry) mine.set(spotId, { id: -1 - i, favorite: raw.favorite ? 1 : 0 }); // a repeat of this row later in the file is then skipped or updated, as on import
+        else { const r = await addRec(req, spotId, { ...raw, level: lv(raw) }); mine.set(spotId, r); recId = num(r.id); }
       }
       const code = clip(raw.code, 40), offer = clip(raw.offer, 200);
-      if (!dry && (code || offer)) {
-        const rec = mine.get(num(dup?.id ?? created[created.length - 1]));
-        await db().execute(sql`INSERT INTO fbo_offers (fbo_id, place_id, title, code, details, expires_on, active, created_at, updated_at, updated_by)
-          VALUES (${id}, ${rec ? num(rec.id) : null}, ${clip(offer || "Crew discount", 120)}, ${code}, ${""}, ${isoDate(String(raw.expires || ""))}, 1, ${now()}, ${now()}, ${c.who(req)})`);
-        offers++;
+      if (code || offer) {
+        const p = plan[plan.length - 1];
+        if (badDate(raw.expires)) { p.warning = `Discount skipped: "${clip(raw.expires, 30)}" isn't a real date`; continue; }
+        if (offerCount >= FBO_LIMITS.offers) { p.warning = `Discount skipped: over the ${FBO_LIMITS.offers}-discount limit`; continue; }
+        const exp = isoDate(String(raw.expires || ""));
+        if (exp && exp < dayKey()) { p.warning = `Discount skipped: it expired on ${exp}`; continue; }
+        offerCount++; offers++;
+        if (!dry) await db().execute(sql`INSERT INTO fbo_offers (fbo_id, place_id, title, code, details, expires_on, active, created_at, updated_at, updated_by)
+          VALUES (${id}, ${recId}, ${clip(offer || "Crew discount", 120)}, ${code}, ${""}, ${isoDate(String(raw.expires || ""))}, 1, ${now()}, ${now()}, ${c.who(req)})`);
       }
     }
     if (!dry) {
@@ -495,6 +516,6 @@ export function registerFboSpots(app: Express, o: { requireFbo: Mw; writeLimit: 
         }
       })().catch(() => {});
     }
-    res.json({ dryRun: dry, added, linked, updated, skipped, offers, errors: plan.filter((p) => p.action === "error").map((p) => ({ row: p.row, message: p.message })), plan });
+    res.json({ dryRun: dry, added, linked, updated, skipped, offers, errors: plan.filter((p) => p.action === "error").map((p) => ({ row: p.row, message: p.message })), warnings: plan.filter((p) => p.warning).map((p) => ({ row: p.row, message: p.warning })), plan });
   });
 }

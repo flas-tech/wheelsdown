@@ -8,8 +8,9 @@ import { get } from "./api";
 import { useMe } from "./App";
 import { Card, PageHeader, btn, btnPrimary } from "./ui";
 
+type V = { views: number; opens: number; devices: number; qr: number };
 type Stats = {
-  d7: { views: number; devices: number; qr: number }; d30: { views: number; devices: number; qr: number }; all: { views: number; devices: number; qr: number };
+  d7: V; d30: V; all: V;
   adImpressions: number; adClicks: number; referrals: number; added: number; places: number; favorites: number; offers: number; intel: number; prints: number; daily: { day: string; views: number; qr: number }[];
 };
 
@@ -37,16 +38,16 @@ export function DashboardPage() {
         actions={<><button className={btn} onClick={copy} data-testid="button-copy-link"><Copy className="h-4 w-4" />Copy link</button><a className={btn} href={me.account.publicUrl} target="_blank" rel="noreferrer"><ExternalLink className="h-4 w-4" />View crew page</a><Link href="/qr" className={btnPrimary}><QrCode className="h-4 w-4" />Print QR</Link></>} />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Page views · 7 days" value={s?.d7.views} sub={`${s?.d7.qr ?? 0} from QR scans`} />
-        <Stat label="Page views · 30 days" value={s?.d30.views} sub={`${s?.d30.devices ?? 0} device-days`} />
+        <Stat label="Visits · 7 days" value={s?.d7.views} sub={`${s?.d7.qr ?? 0} from your QR code`} />
+        <Stat label="Visits · 30 days" value={s?.d30.views} sub={`${s?.d30.devices ?? 0} phones and computers · ${s?.d30.opens ?? 0} page opens`} />
         <Stat label="Recommendations" value={s?.places} sub={`${s?.favorites ?? 0} favorites · ${s?.offers ?? 0} live discounts`} />
         <Stat label="Crews who joined from your page" value={s?.referrals} sub={`${s?.adImpressions ?? 0} ad impressions · ${s?.adClicks ?? 0} clicks`} />
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[1.6fr_1fr]">
         <Card>
-          <p className="text-sm font-semibold">Crew page views, last 30 days</p>
-          <p className="text-xs text-muted-foreground">Counts each device once per day per source. Link previews and bots aren't counted.</p>
+          <p className="text-sm font-semibold">Crew page visits, last 30 days</p>
+          <p className="text-xs text-muted-foreground">A visit is one phone or computer on one day, so reloads aren't counted twice. Link previews and bots aren't counted.</p>
           <div className="mt-3 h-52">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={days} margin={{ left: -20, right: 8, top: 6 }}>
@@ -54,8 +55,8 @@ export function DashboardPage() {
                 <XAxis dataKey="day" tickFormatter={(d) => d.slice(5).replace("-", "/")} tick={{ fontSize: 11 }} interval={6} stroke="hsl(var(--muted-foreground))" />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
                 <Tooltip contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 8, fontSize: 12 }} />
-                <Area type="monotone" dataKey="views" name="All views" stroke="hsl(var(--primary))" fill="hsl(var(--primary) / 0.25)" strokeWidth={2} />
-                <Area type="monotone" dataKey="qr" name="QR scans" stroke="hsl(var(--foreground))" fill="transparent" strokeWidth={1.5} strokeDasharray="4 3" />
+                <Area type="monotone" dataKey="views" name="All visits" stroke="hsl(var(--primary))" fill="hsl(var(--primary) / 0.25)" strokeWidth={2} />
+                <Area type="monotone" dataKey="qr" name="From your QR code" stroke="hsl(var(--foreground))" fill="transparent" strokeWidth={1.5} strokeDasharray="4 3" />
               </AreaChart>
             </ResponsiveContainer>
           </div>

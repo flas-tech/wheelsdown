@@ -117,6 +117,7 @@ export function parseDelimited(text: string): string[][] {
 }
 
 export type FboImportRow = {
+  _row: number;
   name: string; category: FboCategory | null; address: string; phone: string; website: string; notes: string;
   crewRate: string; distance: string; favorite: boolean; level: FboLevel | null; code: string; offer: string; expires: string;
 };
@@ -133,13 +134,15 @@ export function mapImport(table: string[][], defaultCategory: FboCategory | null
   }
   const unknown = table[0].filter((_, i) => !Object.values(idx).includes(i) && table[0][i]);
   const get = (r: string[], f: string) => (idx[f] != null ? String(r[idx[f]] ?? "").trim() : "");
-  const rows = table.slice(1).map((r) => ({
+  const rows = table.slice(1).map((r, i) => ({
+    _row: i + 2, // the spreadsheet's row number (row 1 holds the column names)
     name: get(r, "name"),
     category: idx.category != null ? categoryFrom(get(r, "category")) : defaultCategory,
     address: get(r, "address"), phone: get(r, "phone"), website: get(r, "website"), notes: get(r, "notes"),
     crewRate: get(r, "crewRate"), distance: get(r, "distance"), favorite: truthy(get(r, "favorite")), level: levelFrom(get(r, "level")),
     code: get(r, "code"), offer: get(r, "offer"), expires: get(r, "expires"),
-  })).filter((r) => r.name || r.address);
+    _blank: r.every((c) => !String(c ?? "").trim()),
+  })).filter((r) => !r._blank).map(({ _blank, ...r }) => r);
   return { rows, matched, unknown };
 }
 
@@ -170,16 +173,30 @@ export function similarListings<T extends { name: string }>(name: string, list: 
 }
 
 /** YYYY-MM-DD from common date spellings ("12/31/2026", "2026-12-31"); "" when unreadable. */
+/** A real calendar date as YYYY-MM-DD, or "" when blank or not a real date (so 2/31 and 13/5 are rejected, not rolled over). */
 export function isoDate(v: string): string {
-  const s = v.trim();
+  const s = String(v ?? "").trim();
   if (!s) return "";
+  const real = (y: string, mo: string, d: string) => {
+    const iso = `${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}`;
+    const t = new Date(iso + "T12:00:00Z");
+    return Number.isFinite(t.getTime()) && t.toISOString().slice(0, 10) === iso && +y >= 2000 && +y <= 2100 ? iso : "";
+  };
   let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
-  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
-  if (m) { const y = m[3].length === 2 ? "20" + m[3] : m[3]; return `${y}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`; }
+  if (m) return real(m[1], m[2], m[3]);
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+  if (m) return real(m[3].length === 2 ? "20" + m[3] : m[3], m[1], m[2]);
   const t = Date.parse(s);
-  return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : "";
+  if (!Number.isFinite(t) || !/[a-z]/i.test(s)) return ""; // only spelled-out dates like "Dec 31, 2026" past this point
+  const d = new Date(t);
+  return real(String(d.getFullYear()), String(d.getMonth() + 1), String(d.getDate()));
 }
+/** True when the text was filled in but isn't a real date. */
+export const badDate = (v: unknown) => !!String(v ?? "").trim() && !isoDate(String(v));
+
+/** Days after which an intel line is flagged as possibly out of date on the crew page and in the portal. */
+export const FBO_INTEL_STALE_DAYS: Record<string, number> = { fuel_price: 14, fees: 45, after_hours: 90, hours: 90 };
+export const intelStaleDays = (key: string) => FBO_INTEL_STALE_DAYS[key] ?? 180;
 
 export type FboAccount = {
   id: number; slug: string; name: string; icao: string; airportName: string; phone: string; email: string; website: string;

@@ -29,7 +29,7 @@ import QRCode from "qrcode";
 import { registerFboSpots, recsOf, placeOut, publishHeldSpots, FBO_RECS_MIGRATION, type SpotHelpers } from "./fboSpots";
 import { untracked, dayKey } from "./metrics";
 import {
-  FBO_CATEGORIES, FBO_CAT_PLURAL, FBO_INTEL_FIELDS, FBO_INTEL_KEYS, FBO_LIMITS, FBO_ROLES, isoDate, nameKey,
+  FBO_CATEGORIES, FBO_CAT_PLURAL, FBO_INTEL_FIELDS, FBO_INTEL_KEYS, FBO_LIMITS, FBO_ROLES, isoDate, badDate, intelStaleDays, nameKey,
   type FboCategory, type FboRole,
 } from "@shared/fbo";
 
@@ -85,12 +85,20 @@ ALTER TABLE fbo_accounts ADD COLUMN IF NOT EXISTS verified_at bigint;
 ALTER TABLE fbo_accounts ADD COLUMN IF NOT EXISTS signup_source text NOT NULL DEFAULT 'admin';
 ALTER TABLE fbo_accounts ADD COLUMN IF NOT EXISTS signup_ref text NOT NULL DEFAULT '';
 ALTER TABLE fbo_users ADD COLUMN IF NOT EXISTS onboarded_at bigint;
+ALTER TABLE fbo_accounts ADD COLUMN IF NOT EXISTS reviewed_at bigint;
+ALTER TABLE fbo_accounts ADD COLUMN IF NOT EXISTS reviewed_by text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS fbo_referrals (user_id integer PRIMARY KEY, fbo_id integer NOT NULL, at bigint NOT NULL);
 CREATE INDEX IF NOT EXISTS fbo_referrals_fbo_idx ON fbo_referrals (fbo_id);
 ${FBO_RECS_MIGRATION}
 `;
 async function migrate() {
   for (const stmt of MIGRATION.split(";").map((s) => s.trim()).filter(Boolean)) await db().execute(sql.raw(stmt));
+  // Business review (Wheelsdown checked the account really is that FBO). Accounts confirmed before review existed are
+  // grandfathered once; new sign-ups wait for an admin before their card reaches trip sheets or their ads run.
+  if (!(await one(sql`SELECT 1 AS x FROM app_settings WHERE key = 'fbo_review_backfill'`))) {
+    await db().execute(sql`UPDATE fbo_accounts SET reviewed_at = verified_at, reviewed_by = 'grandfathered' WHERE reviewed_at IS NULL AND verified_at IS NOT NULL`);
+    await db().execute(sql`INSERT INTO app_settings (key, value) VALUES ('fbo_review_backfill', 'done') ON CONFLICT (key) DO NOTHING`);
+  }
 }
 
 // ---------------------------------------------------------------- ads served to crews
@@ -101,11 +109,20 @@ export async function fboHiddenAdIds(): Promise<Set<number>> {
   const ids = new Set<number>();
   try {
     const serving = (await one(sql`SELECT value FROM app_settings WHERE key = 'fbo_ads_serving'`))?.value === "on";
+    // an FBO ad runs only for an active, email-confirmed, Wheelsdown-reviewed account with a secure link
     const r = serving
-      ? await rows(sql`SELECT a.id FROM ads a LEFT JOIN fbo_accounts f ON f.id = a.fbo_id WHERE a.fbo_id IS NOT NULL AND (f.id IS NULL OR f.status <> 'active')`)
+      ? await rows(sql`SELECT a.id FROM ads a LEFT JOIN fbo_accounts f ON f.id = a.fbo_id WHERE a.fbo_id IS NOT NULL
+          AND (f.id IS NULL OR f.status <> 'active' OR f.verified_at IS NULL OR f.reviewed_at IS NULL OR a.url NOT LIKE 'https://%')`)
       : await rows(sql`SELECT id FROM ads WHERE fbo_id IS NOT NULL`);
     for (const x of r) ids.add(num(x.id));
-  } catch { /* table not migrated yet */ }
+  } catch {
+    // fail closed: if we can't tell which FBO ads may run, run none of them (crew-app house ads still show)
+    const all = await rows(sql`SELECT id FROM ads WHERE fbo_id IS NOT NULL`).catch(() => null);
+    if (!all) { const none = { has: () => true } as unknown as Set<number>; hiddenCache = { at: now() - 25_000, ids: none }; return none; }
+    for (const x of all) ids.add(num(x.id));
+    hiddenCache = { at: now() - 25_000, ids };
+    return ids;
+  }
   hiddenCache = { at: now(), ids };
   return ids;
 }
@@ -139,7 +156,7 @@ function accountOut(f: any) {
   return { id: num(f.id), slug: f.slug, name: f.name, icao: f.icao, airportName: ap ? `${ap.name}${ap.city ? ", " + ap.city : ""}` : "", phone: f.phone, email: f.email,
     website: f.website, address: f.address, about: f.about, status: f.status, createdAt: num(f.created_at),
     publicUrl: `${APP_URL()}/f/${f.slug}`, qrUrl: `${APP_URL()}/f/${f.slug}?s=qr`, kioskUrl: `${APP_URL()}/f/${f.slug}?kiosk=1`,
-    verified: !!f.verified_at, signupSource: f.signup_source || "admin" };
+    verified: !!f.verified_at, reviewed: !!f.reviewed_at, signupSource: f.signup_source || "admin" };
 }
 const offerOut = (o: any) => ({ id: num(o.id), placeId: o.place_id == null ? null : num(o.place_id), title: o.title, code: o.code, details: o.details,
   expiresOn: o.expires_on, active: !!num(o.active), updatedAt: num(o.updated_at), updatedBy: o.updated_by });
@@ -156,6 +173,8 @@ async function newSession(userId: number) {
 }
 async function newToken(kind: "invite" | "reset" | "verify", fboId: number, email: string, role: FboRole, userId: number | null, days: number) {
   const token = randomBytes(24).toString("base64url");
+  // one live link per person and purpose: a fresh invitation or reset retires the earlier ones
+  if (userId != null && kind !== "verify") await db().execute(sql`UPDATE fbo_tokens SET used_at = ${now()} WHERE user_id = ${userId} AND kind = ${kind} AND used_at IS NULL`);
   await db().execute(sql`INSERT INTO fbo_tokens (token_hash, kind, fbo_id, user_id, email, role, created_at, expires_at)
     VALUES (${sha(token)}, ${kind}, ${fboId}, ${userId}, ${email}, ${role}, ${now()}, ${now() + days * DAY})`);
   return token;
@@ -210,9 +229,11 @@ const fmtDate = (t: number) => new Intl.DateTimeFormat("en-US", { month: "short"
 const fmtIso = (d: string) => { const t = Date.parse(d + "T12:00:00Z"); return Number.isFinite(t) ? fmtDate(t) : d; };
 const LOGO = `<svg viewBox="0 0 40 40" width="26" height="26" fill="none" aria-hidden="true"><path d="M20 5v12M15 12.5l5 5 5-5" stroke="#F5B700" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="14" cy="26" r="4" stroke="#F5B700" stroke-width="2.8"/><circle cx="26" cy="26" r="4" stroke="#F5B700" stroke-width="2.8"/><path d="M5 34h30" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="4.5 3"/></svg>`;
 
-function pageShell(title: string, body: string, desc = "", tail = "") {
+function pageShell(title: string, body: string, desc = "", tail = "", og?: { url: string; title: string }) {
+  // link previews (text messages, email, Slack) show the FBO's name instead of a bare address
+  const ogTags = og ? `<meta property="og:type" content="website"><meta property="og:site_name" content="Wheelsdown"><meta property="og:title" content="${esc(og.title)}"><meta property="og:description" content="${esc(desc)}"><meta property="og:url" content="${esc(og.url)}"><meta property="og:image" content="${esc(APP_URL())}/og.png"><meta name="twitter:card" content="summary_large_image">` : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>${esc(title)}</title><meta name="description" content="${esc(desc)}"><meta name="robots" content="noindex"><meta name="theme-color" content="#0B1222">
+<title>${esc(title)}</title><meta name="description" content="${esc(desc)}"><meta name="robots" content="noindex"><meta name="theme-color" content="#0B1222">${ogTags}
 <link rel="icon" type="image/png" href="/favicon.png"><link href="https://api.fontshare.com/v2/css?f[]=general-sans@400,500,600,700&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#F8F6F1;--fg:#141B2D;--muted:#5B6474;--card:#fff;--line:#E2E5EA;--accent:#F5B700;--accent-fg:#141B2D;--chip:#FFF6D6}
@@ -229,7 +250,9 @@ h2{font-size:17px;margin:26px 0 10px;display:flex;align-items:center;gap:8px}.co
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
 .card h3{margin:0;font-size:16px}.row{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
 .sub{color:var(--muted);font-size:13px;margin-top:2px}.notes{margin:8px 0 0}.links{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-.links a{border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-size:13px;text-decoration:none;font-weight:500}
+.links a{display:inline-flex;align-items:center;min-height:40px;border:1px solid var(--line);border-radius:999px;padding:6px 14px;font-size:14px;text-decoration:none;font-weight:500}.links .tel{font-size:14px;font-weight:600}
+.crew a{display:inline-block;padding:6px 0}.hero .meta a,.hero .meta span{display:inline-flex;align-items:center;min-height:40px}
+.when{display:block;font-size:12px;color:var(--muted);margin-top:4px}.when.old{color:#B45309;font-weight:600}@media (prefers-color-scheme:dark){.when.old{color:#FBBF24}}
 .star{color:#C98F00;font-weight:700;font-size:12px;white-space:nowrap}.star.rec{color:#0369A1}@media (prefers-color-scheme:dark){.star.rec{color:#7DD3FC}}h3.also{font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:14px 0 6px}.chip{display:inline-block;background:var(--chip);border-radius:8px;padding:2px 8px;font-size:12px;font-weight:600;margin-top:6px}
 .offer{border:1.5px dashed var(--accent);border-radius:12px;padding:10px 12px;margin-top:10px}.offer b{display:block}.code{font:700 18px/1.2 ui-monospace,"JetBrains Mono",monospace;letter-spacing:.06em;user-select:all;-webkit-user-select:all;margin-top:4px}
 .small{font-size:12px;color:var(--muted)}.crew{font-size:12px;margin-top:8px;color:var(--muted)}.crew a{font-weight:600}
@@ -241,6 +264,9 @@ h2{font-size:17px;margin:26px 0 10px;display:flex;align-items:center;gap:8px}.co
 .nudge{font-size:14px;border:1px dashed var(--line);border-radius:14px;padding:10px 14px;margin:0 0 14px;color:var(--muted)}.nudge b{color:var(--fg)}.nudge a{color:var(--accent);font-weight:600}
 .join{margin-top:28px}.join .cta{margin-top:14px}
 .kiosk{display:flex;gap:16px;align-items:center;position:sticky;top:0;z-index:5;background:#fff;color:#0f172a;border-radius:0 0 16px 16px;padding:12px 16px;margin:0 -4px 14px;box-shadow:0 4px 18px rgba(0,0,0,.25)}.kiosk .kq svg{width:96px;height:96px;display:block}.kiosk b{font-size:18px}.kiosk .sub{color:#334155;margin:4px 0 0}
+@media print{:root{--bg:#fff;--fg:#000;--muted:#333;--card:#fff;--line:#999;--chip:#f3f3f3}body{font-size:12px}.wrap{max-width:none;padding:0}
+.back,.bar,.nudge,.join,.cta,.cta2,.links,.kiosk,.crew a{display:none!important}.hero{background:#fff;color:#000;border:1px solid #999;padding:12px}.hero .ap,.hero p{color:#000}.hero .meta a{background:none;padding:0}
+.card,.offer,.intel div{break-inside:avoid}.when.old{color:#000}}
 @media (max-width:520px){.intel{grid-template-columns:1fr}.intel div:nth-child(2){border-top:0}.intel .k{border-top:1px solid var(--line);padding-bottom:0}.intel .v{border-top:0;padding-top:2px}.intel div:first-child{border-top:0}}
 </style></head><body><div class="wrap">${body}</div>${tail}</body></html>`;
 }
@@ -271,22 +297,22 @@ async function renderPublic(slug: string, req: Request, res: Response) {
   const intel = await rows(sql`SELECT * FROM fbo_intel WHERE fbo_id = ${fboId} AND value <> ''`);
   const ref = `fbo=${encodeURIComponent(f.slug)}`;
   const spotUrl = (p: any) => `${APP_URL()}/#/spot/${num(p.sid)}?${ref}`;
-  const tgt = kiosk ? ` target="_blank"` : "";
+  // A kiosk is a shared screen at the desk: read-only, no sign-in or outbound links. The QR code carries everything to the crew's phone.
   const offersBy = new Map<number, any[]>();
   const general: any[] = [];
   for (const o of offers) { if (o.place_id == null) general.push(o); else { const k = num(o.place_id); offersBy.set(k, [...(offersBy.get(k) || []), o]); } }
-  const placeIds = new Set(places.map((p) => num(p.id)));
-  for (const [pid, list] of Array.from(offersBy)) if (!placeIds.has(pid)) general.push(...list); // offer tied to a hidden/removed place still shows
+  // an offer tied to a place that is hidden or no longer recommended stays off the page (it never turns into a general discount)
 
   const offerHtml = (o: any) => `<div class="offer"><b>${esc(o.title)}</b>${o.code ? `<div class="code">${esc(o.code)}</div>` : ""}${o.details ? `<div class="sub">${esc(o.details)}</div>` : ""}${o.expires_on ? `<div class="small">Good through ${esc(fmtIso(o.expires_on))}</div>` : ""}</div>`;
   const mapsLink = (p: any) => `https://maps.apple.com/?q=${encodeURIComponent(p.name + (p.address ? ", " + p.address : ""))}`;
   const placeHtml = (p: any) => {
-    const crewLine = num(p.n)
-      ? `<div class="crew">Crews rate it ${Number(p.avg).toFixed(1)}★ (${num(p.n)}) · <a href="${spotUrl(p)}"${tgt}>See crew reviews</a> · <a href="${spotUrl(p)}&rate=1"${tgt}>Rate it</a></div>`
-      : `<div class="crew">No crew ratings yet · <a href="${spotUrl(p)}&rate=1"${tgt}>Be the first crew to rate it</a></div>`;
-    const links = [
+    const rated = num(p.n) ? `Crews rate it ${Number(p.avg).toFixed(1)}★ (${num(p.n)})` : "No crew ratings yet";
+    const crewLine = kiosk ? `<div class="crew">${rated}</div>`
+      : num(p.n) ? `<div class="crew">${rated} · <a href="${spotUrl(p)}">See crew reviews</a> · <a href="${spotUrl(p)}&rate=1">Rate it</a></div>`
+      : `<div class="crew">${rated} · <a href="${spotUrl(p)}&rate=1">Be the first crew to rate it</a></div>`;
+    const links = kiosk ? (p.phone ? `<span class="tel">${esc(p.phone)}</span>` : "") : [
       p.address ? `<a href="${esc(mapsLink(p))}" rel="noopener">Directions</a>` : "",
-      p.phone ? `<a href="tel:${esc(p.phone.replace(/[^\d+]/g, ""))}">Call</a>` : "",
+      p.phone ? `<a href="tel:${esc(p.phone.replace(/[^\d+]/g, ""))}">Call ${esc(p.phone)}</a>` : "",
       p.website ? `<a href="${esc(p.website)}" rel="noopener nofollow" target="_blank">Website</a>` : "",
     ].filter(Boolean).join("");
     return `<div class="card"><div class="row"><div><h3>${esc(p.name)}</h3>${p.address || p.distance ? `<div class="sub">${esc([p.address, p.distance].filter(Boolean).join(" · "))}</div>` : ""}</div>${num(p.favorite) ? `<span class="star">★ FBO favorite</span>` : p.level !== "listed" ? `<span class="star rec">Recommended</span>` : ""}</div>
@@ -301,37 +327,61 @@ ${p.crew_rate ? `<span class="chip">${esc(p.crew_rate)}</span>` : ""}${p.notes ?
   }).join("");
   const intelOrder = new Map(FBO_INTEL_FIELDS.map((x, i) => [x.key, i]));
   const intelRows = intel.filter((i) => FBO_INTEL_KEYS.has(i.field)).sort((a, b) => (intelOrder.get(a.field) ?? 0) - (intelOrder.get(b.field) ?? 0));
-  const latest = intelRows.reduce((m, i) => Math.max(m, num(i.updated_at)), 0);
+  // each line carries its own date, and lines past their shelf life (fuel price in two weeks, fees in about six) say so
+  const intelLine = (i: any) => {
+    const t = num(i.updated_at), stale = t > 0 && now() - t > intelStaleDays(i.field) * DAY;
+    return `<div class="k">${esc(FBO_INTEL_FIELDS.find((x) => x.key === i.field)?.label)}</div><div class="v">${esc(i.value)}${t ? `<span class="when${stale ? " old" : ""}">${stale ? "May be out of date. " : ""}Checked ${esc(fmtDate(t))}</span>` : ""}</div>`;
+  };
   const fbo = esc(f.name);
+  const apLine = apLabel(ap);
   const add = `${APP_URL()}/#/add/${encodeURIComponent(f.icao)}?${ref}`, join = `${APP_URL()}/#/?join=1&${ref}`;
   const kioskUrl = `${APP_URL()}/f/${f.slug}?s=qr`;
   const qr = kiosk ? await QRCode.toString(kioskUrl, { type: "svg", margin: 1, errorCorrectionLevel: "M", color: { dark: "#0f172a", light: "#ffffff" } }) : "";
-  const kioskBar = kiosk ? `<div class="kiosk"><div class="kq">${qr}</div><div><b>Take this list with you</b><p class="sub">Scan with your phone camera to keep these picks and discount codes for your layover.</p></div></div>` : "";
-  const nudge = `<div class="nudge"><b>Crews: this list gets better with you.</b> Tried one of these? Rate it. Know a spot that's missing? <a href="${add}"${tgt}>Add it</a>.</div>`;
-  const joinBox = `<section class="join"><h2>Help the next crew at ${esc(f.icao)}</h2><p class="sub">Wheelsdown is the free layover guide built by crews. Rate the places you try, save favorites, and add the spots that aren't listed yet.</p>
-<a class="cta" href="${join}"${tgt}>Create a free crew account</a><a class="cta2" href="${add}"${tgt}>Add a spot near ${esc(f.icao)}</a></section>`;
-  // Back to Wheelsdown: to the listing the crew came from (?from=<spot id>), else back in history when they came from the app.
-  // Kiosks and QR scans have nowhere to go back to, so the button only shows when there is.
+  const kioskBar = kiosk ? `<div class="kiosk"><div class="kq">${qr}</div><div><b>Take this list with you</b><p class="sub">Scan with your phone camera to keep these picks and discount codes, rate places, and get directions.</p></div></div>` : "";
+  const nudge = kiosk ? "" : `<div class="nudge"><b>Crews: this list gets better with you.</b> Tried one of these? Rate it. Know a spot that's missing? <a href="${add}">Add it</a>.</div>`;
+  const joinBox = kiosk ? "" : `<section class="join"><h2>Help the next crew at ${esc(f.icao)}</h2><p class="sub">Wheelsdown is the free layover guide built by crews. Rate the places you try, save favorites, and add the spots that aren't listed yet.</p>
+<a class="cta" href="${join}">Create a free crew account</a><a class="cta2" href="${add}">Add a spot near ${esc(f.icao)}</a></section>`;
+  // Back to Wheelsdown: to the listing the crew came from (?from=<spot id>), else back in history when they came from the app
+  // (fbo-page.js reveals it). Kiosks and QR scans have nowhere to go back to, so the button only shows when there is.
   const from = Number(req.query.from);
   const backHref = Number.isInteger(from) && from > 0 ? `${APP_URL()}/#/spot/${from}` : `${APP_URL()}/`;
   const back = kiosk ? "" : `<a class="back" id="wd-back" href="${esc(backHref)}"${from > 0 ? "" : " hidden"} data-testid="link-back"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>Back</a>`;
-  const backJs = kiosk ? "" : `<script>(function(){var b=document.getElementById("wd-back");if(!b)return;var r="";try{r=new URL(document.referrer).origin}catch(e){}var same=r&&(r===location.origin||r===${JSON.stringify(new URL(APP_URL()).origin)});if(same){b.hidden=false;if(history.length>1){b.addEventListener("click",function(e){e.preventDefault();history.back()})}}})()</script>`;
-  const body = `${kioskBar}<div class="bar">${back}<a class="top" href="${APP_URL()}/"${tgt}>${LOGO}Wheelsdown</a></div>
-<section class="hero"><span class="eyebrow">Crew picks from the FBO</span><h1>${fbo}</h1><div class="ap">${esc(f.icao)}${ap ? " · " + esc(ap.name) + (ap.city ? ", " + esc(ap.city) : "") : ""}</div>
-${f.about ? `<p>${esc(f.about)}</p>` : ""}<div class="meta">${f.phone ? `<a href="tel:${esc(String(f.phone).replace(/[^\d+]/g, ""))}">Call the desk</a>` : ""}${f.website ? `<a href="${esc(f.website)}" rel="noopener" target="_blank">Website</a>` : ""}${f.address ? `<a href="https://maps.apple.com/?q=${encodeURIComponent(f.name + ", " + f.address)}" rel="noopener">Directions</a>` : ""}</div></section>
-<p class="label">Recommendations, notes and discounts on this page are provided by ${fbo}. Crew ratings come from Wheelsdown crews.</p>
+  const brand = kiosk ? `<span class="top">${LOGO}Wheelsdown</span>` : `<a class="top" href="${APP_URL()}/">${LOGO}Wheelsdown</a>`;
+  const meta = kiosk
+    ? [f.phone ? `<span>Desk ${esc(f.phone)}</span>` : ""].join("")
+    : [f.phone ? `<a href="tel:${esc(String(f.phone).replace(/[^\d+]/g, ""))}">Call the desk</a>` : "", f.website ? `<a href="${esc(f.website)}" rel="noopener" target="_blank">Website</a>` : "",
+      f.address ? `<a href="https://maps.apple.com/?q=${encodeURIComponent(f.name + ", " + f.address)}" rel="noopener">Directions</a>` : ""].join("");
+  const reviewNote = f.reviewed_at ? "" : ` Wheelsdown hasn't finished confirming this business yet.`;
+  const body = `${kioskBar}<div class="bar">${back}${brand}</div>
+<section class="hero"><span class="eyebrow">Crew picks from the FBO</span><h1>${fbo}</h1><div class="ap">${esc(f.icao)}${apLine ? " · " + esc(apLine) : ""}</div>
+${f.about ? `<p>${esc(f.about)}</p>` : ""}${meta ? `<div class="meta">${meta}</div>` : ""}</section>
+<p class="label">Recommendations, notes and discounts on this page are provided by ${fbo}. Crew ratings come from Wheelsdown crews.${reviewNote}</p>
 ${places.length ? nudge : ""}
 ${general.length ? `<h2>Crew discounts</h2>${general.map(offerHtml).join("")}` : ""}
 ${favs.length ? `<h2>Our favorites <span class="count">${favs.length}</span></h2>${favs.map(placeHtml).join("")}` : ""}
 ${sections}
-${!places.length && !general.length ? `<div class="card"><h3>Recommendations coming soon</h3><p class="sub">${fbo} hasn't posted its picks yet. Ask at the desk, or see what crews rate nearby.</p></div>` : ""}
-${intelRows.length ? `<h2>FBO intel</h2><p class="label">Provided by ${fbo}${latest ? ` · updated ${esc(fmtDate(latest))}` : ""}. Confirm fees and fuel prices at the desk.</p><div class="intel">${intelRows.map((i) => `<div class="k">${esc(FBO_INTEL_FIELDS.find((x) => x.key === i.field)?.label)}</div><div class="v">${esc(i.value)}</div>`).join("")}</div>` : ""}
+${!places.length && !general.length ? `<div class="card"><h3>Recommendations coming soon</h3><p class="sub">${fbo} hasn't posted its picks yet. Ask at the desk${kiosk ? "" : ", or see what crews rate nearby"}.</p></div>` : ""}
+${intelRows.length ? `<h2>FBO intel</h2><p class="label">Provided by ${fbo}. Each line shows when the FBO last checked it. Confirm fees and fuel prices at the desk.</p><div class="intel">${intelRows.map(intelLine).join("")}</div>` : ""}
 ${joinBox}
-<a class="cta2" href="${APP_URL()}/#/map?route=${encodeURIComponent(f.icao)}&${ref}"${tgt}>See everything crews rate at ${esc(f.icao)}</a>
+${kiosk ? "" : `<a class="cta2" href="${APP_URL()}/#/map?route=${encodeURIComponent(f.icao)}&${ref}">See everything crews rate at ${esc(f.icao)}</a>`}
 <p class="foot">Discounts and offers are honored by the business or ${fbo}, not Wheelsdown. Rates can change; confirm when you book.<br>What to do when you get wheels down.</p>`;
-  const idle = kiosk ? `<script>(function(){var t;function r(){clearTimeout(t);t=setTimeout(function(){window.scrollTo({top:0,behavior:"smooth"})},90000)}["touchstart","scroll","click","keydown"].forEach(function(e){addEventListener(e,r,{passive:true})});r();setTimeout(function(){location.reload()},1800000)})()</script>` : "";
-  res.type("html").send(pageShell(`${f.name} crew picks · ${f.icao} · Wheelsdown`, body, `Restaurant and hotel recommendations and crew discounts from ${f.name} at ${f.icao}.`, idle + backJs));
+  const desc = `Restaurant and hotel recommendations and crew discounts from ${f.name} at ${f.icao}.`;
+  res.type("html").send(pageShell(`${f.name} crew picks · ${f.icao} · Wheelsdown`, body, desc, pageScript(kiosk), { url: `${APP_URL()}/f/${f.slug}`, title: `${f.name} crew picks at ${f.icao}` }));
 }
+
+/** "Teterboro Airport, Teterboro" reads twice; show the city only when the airport name doesn't already say it. */
+function apLabel(ap: any) {
+  if (!ap) return "";
+  const city = String(ap.city || "").trim();
+  return city && !String(ap.name).toLowerCase().includes(city.toLowerCase()) ? `${ap.name}, ${city}` : String(ap.name);
+}
+
+/** The public page's only script, served from our own origin so the security policy (script-src 'self') allows it. */
+const pageScript = (kiosk: boolean) => `<script src="/fbo-page.js" defer${kiosk ? ` data-kiosk="1"` : ""} data-app="${esc(new URL(APP_URL()).origin)}"></script>`;
+const FBO_PAGE_JS = `(function(){var s=document.currentScript||document.querySelector('script[src="/fbo-page.js"]');var app=s&&s.getAttribute("data-app")||"";
+if(s&&s.getAttribute("data-kiosk")==="1"){var t;var r=function(){clearTimeout(t);t=setTimeout(function(){window.scrollTo({top:0,behavior:"smooth"})},90000)};["touchstart","scroll","click","keydown"].forEach(function(e){addEventListener(e,r,{passive:true})});r();setTimeout(function(){location.reload()},1800000);return}
+var b=document.getElementById("wd-back");if(!b)return;var o="";try{o=new URL(document.referrer).origin}catch(e){}
+if(o&&(o===location.origin||o===app)){b.hidden=false;if(history.length>1){b.addEventListener("click",function(e){e.preventDefault();history.back()})}}})();`;
 
 // ---------------------------------------------------------------- routes
 export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotHelpers }) {
@@ -340,6 +390,7 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
   const authLimit = rateLimit({ windowMs: 15 * 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, message: { message: "Too many attempts. Try again in a few minutes." } });
   const writeLimit = rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: true, legacyHeaders: false, message: { message: "Slow down a moment and try again." } });
 
+  app.get("/fbo-page.js", (_req, res) => { res.setHeader("Cache-Control", "public, max-age=3600"); res.type("application/javascript").send(FBO_PAGE_JS); });
   app.get("/f/:slug", async (req, res, next) => {
     try { await ready; await renderPublic(String(req.params.slug).toLowerCase().slice(0, 60), req, res); } catch (e) { next(e); }
   });
@@ -358,6 +409,8 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
     next();
   };
   const requireOwner: Mw = (req, res, next) => (ctx(req).user.role === "owner" ? next() : res.status(403).json({ message: "Only account owners can manage the team." }));
+  // the account's name, contact details and ads speak for the business, so they're owner-only; editors keep places, discounts and intel current
+  const ownerOnly = (what: string): Mw => (req, res, next) => (ctx(req).user.role === "owner" ? next() : res.status(403).json({ message: `Only account owners can change ${what}. Ask an owner on your Team page.` }));
   const who = (req: Request) => ctx(req).user.name || ctx(req).user.email;
   const fid = (req: Request) => ctx(req).user.fboId;
 
@@ -382,22 +435,27 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
   app.get("/api/fbo/invite/:token", authLimit, async (req, res) => {
     await ready;
     const t = await one(sql`SELECT t.*, f.name AS fbo_name, f.icao FROM fbo_tokens t JOIN fbo_accounts f ON f.id = t.fbo_id
-      WHERE t.token_hash = ${sha(String(req.params.token))} AND t.used_at IS NULL AND t.expires_at > ${now()}`);
+      WHERE t.token_hash = ${sha(String(req.params.token))} AND t.kind IN ('invite', 'reset') AND t.used_at IS NULL AND t.expires_at > ${now()}`);
     if (!t) return res.status(404).json({ message: "This link has expired or was already used. Ask your account owner for a new one." });
     res.json({ kind: t.kind, email: t.email, fboName: t.fbo_name, icao: t.icao, role: t.role });
   });
   app.post("/api/fbo/invite/:token", authLimit, async (req, res) => {
     await ready;
-    const t = await one(sql`SELECT * FROM fbo_tokens WHERE token_hash = ${sha(String(req.params.token))} AND used_at IS NULL AND expires_at > ${now()}`);
+    const hash = sha(String(req.params.token));
+    // only invitation and password-reset links set a password (an email-confirmation link never does)
+    const t = await one(sql`SELECT * FROM fbo_tokens WHERE token_hash = ${hash} AND kind IN ('invite', 'reset') AND used_at IS NULL AND expires_at > ${now()}`);
     if (!t) return res.status(404).json({ message: "This link has expired or was already used." });
     const pw = String(req.body?.password || "");
     if (pw.length < FBO_LIMITS.passwordMin) return res.status(400).json({ message: `Use at least ${FBO_LIMITS.passwordMin} characters.` });
     const name = clip(req.body?.name, 80);
-    const u = await one(sql`SELECT * FROM fbo_users WHERE id = ${num(t.user_id)}`);
+    const u = await one(sql`SELECT * FROM fbo_users WHERE id = ${num(t.user_id)} AND fbo_id = ${num(t.fbo_id)}`);
     if (!u || u.status === "removed") return res.status(404).json({ message: "This invitation was withdrawn." });
+    // an invitation is for someone not yet signed up; a reset is for an active person
+    if ((t.kind === "invite" && u.status !== "invited") || (t.kind === "reset" && u.status !== "active")) return res.status(404).json({ message: "This link has expired or was already used." });
     if (t.kind === "invite" && !name) return res.status(400).json({ message: "Add your name so teammates know who changed what." });
+    // claim the link atomically so two tabs can't both use it
+    if (!(await one(sql`UPDATE fbo_tokens SET used_at = ${now()} WHERE token_hash = ${hash} AND used_at IS NULL RETURNING token_hash`))) return res.status(404).json({ message: "This link has expired or was already used." });
     await db().execute(sql`UPDATE fbo_users SET password_hash = ${await hashPassword(pw)}, status = 'active', name = ${name || u.name} WHERE id = ${num(u.id)}`);
-    await db().execute(sql`UPDATE fbo_tokens SET used_at = ${now()} WHERE token_hash = ${t.token_hash}`);
     await db().execute(sql`DELETE FROM fbo_sessions WHERE user_id = ${num(u.id)}`);
     // an admin invite proves the owner's email, same as the confirmation link
     if (t.kind === "invite" && u.role === "owner" && (await one(sql`UPDATE fbo_accounts SET verified_at = ${now()} WHERE id = ${num(t.fbo_id)} AND verified_at IS NULL RETURNING id`))) await publishHeldSpots(num(t.fbo_id));
@@ -418,6 +476,13 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
 
   // ---- open sign-up (no invite): one FBO location per account; the page publishes after the email is confirmed
   const signupLimit = rateLimit({ windowMs: 60 * 60_000, limit: 5, standardHeaders: true, legacyHeaders: false, message: { message: "Too many sign-ups from here. Try again later or email hello@getwheelsdown.com." } });
+  /** Sign-up helper: the airport name for a code as it's typed, so a wrong code is caught before the account is made. */
+  app.get("/api/fbo/airport/:code", authLimit, (req, res) => {
+    const code = clip(req.params.code, 4).toUpperCase();
+    const ap = isCode(code) ? refAirport(code) : null;
+    if (!ap) return res.status(404).json({ message: "We couldn't find that airport code." });
+    res.json({ icao: ap.icao, name: apLabel(ap) });
+  });
   app.get("/api/fbo/signup", async (_req, res) => { await ready; res.json({ open: await signupOpen(), passwordMin: FBO_LIMITS.passwordMin }); });
   app.post("/api/fbo/signup", signupLimit, async (req, res) => {
     await ready;
@@ -453,9 +518,8 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
   });
   app.post("/api/fbo/verify/:token", authLimit, async (req, res) => {
     await ready;
-    const t = await one(sql`SELECT * FROM fbo_tokens WHERE token_hash = ${sha(String(req.params.token))} AND kind = 'verify' AND used_at IS NULL AND expires_at > ${now()}`);
+    const t = await one(sql`UPDATE fbo_tokens SET used_at = ${now()} WHERE token_hash = ${sha(String(req.params.token))} AND kind = 'verify' AND used_at IS NULL AND expires_at > ${now()} RETURNING *`);
     if (!t) return res.status(404).json({ message: "This confirmation link has expired or was already used. Sign in and send a new one." });
-    await db().execute(sql`UPDATE fbo_tokens SET used_at = ${now()} WHERE token_hash = ${t.token_hash}`);
     await db().execute(sql`UPDATE fbo_accounts SET verified_at = COALESCE(verified_at, ${now()}) WHERE id = ${num(t.fbo_id)}`);
     const published = await publishHeldSpots(num(t.fbo_id));
     await event(num(t.fbo_id), "verified", t.email, "email confirmed, crew page published");
@@ -469,7 +533,9 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
     const owner = await one(sql`SELECT id, email, name FROM fbo_users WHERE fbo_id = ${c.user.fboId} AND role = 'owner' AND status = 'active' ORDER BY id LIMIT 1`);
     if (!owner) return res.status(400).json({ message: "No active owner on this account." });
     const sent = await sendVerify(c.user.fboId, owner.email, owner.name, num(owner.id));
-    res.json({ ok: !!sent, email: owner.email });
+    await event(c.user.fboId, "verify_sent", who(req), sent ? `confirmation email accepted for ${owner.email}` : `confirmation email failed for ${owner.email}`);
+    if (!sent) return res.status(502).json({ ok: false, email: owner.email, message: `We couldn't send the email to ${owner.email} just now. Try again in a few minutes, or email hello@getwheelsdown.com.` });
+    res.json({ ok: true, email: owner.email });
   });
   // Feedback from the FBO portal: same private inbox as crew feedback (Admin > Feedback), tagged with the FBO and the sender's login email for a reply.
   const fbLimit = rateLimit({ windowMs: 60 * 60_000, limit: 10, standardHeaders: "draft-8", legacyHeaders: false, message: { message: "That's a lot of feedback at once. Try again in a little while." } });
@@ -492,6 +558,8 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
   app.patch("/api/fbo/account", requireFbo, writeLimit, async (req, res) => {
     const b = req.body || {};
     const f = ctx(req).fbo;
+    if (ctx(req).user.role !== "owner" && ["name", "phone", "email", "website"].some((k) => b[k] != null && String(b[k]).trim() !== String(f[k] ?? "").trim()))
+      return res.status(403).json({ message: "Only account owners can change the FBO's name, phone, email or website. You can still edit the address and About text." });
     const next = {
       name: b.name != null ? clip(b.name, FBO_LIMITS.name) || f.name : f.name,
       phone: b.phone != null ? clip(b.phone, 40) : f.phone,
@@ -518,10 +586,22 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
     }
     res.json({ ok: true });
   });
+  /** Sign out other devices: just mine, or (owners) everyone on the account. The current session stays signed in. */
+  app.post("/api/fbo/sessions/revoke", requireFbo, writeLimit, async (req, res) => {
+    const c = ctx(req), keep = sha(tokenOf(req));
+    const all = req.body?.scope === "team";
+    if (all && c.user.role !== "owner") return res.status(403).json({ message: "Only account owners can sign out the whole team." });
+    const r = all
+      ? await db().execute(sql`DELETE FROM fbo_sessions WHERE token_hash <> ${keep} AND user_id IN (SELECT id FROM fbo_users WHERE fbo_id = ${c.user.fboId})`)
+      : await db().execute(sql`DELETE FROM fbo_sessions WHERE token_hash <> ${keep} AND user_id = ${c.user.id}`);
+    await event(c.user.fboId, "team", who(req), all ? "signed out every device on the account" : "signed out their other devices");
+    res.json({ ok: true, signedOut: num((r as any).rowCount ?? (r as any).affectedRows ?? 0) });
+  });
   app.get("/api/fbo/stats", requireFbo, async (req, res) => {
     const id = fid(req);
     const since = (d: number) => dayKey(now() - (d - 1) * DAY);
-    const v = async (d: number) => one(sql`SELECT COALESCE(SUM(n),0) AS views, COUNT(*) AS devices, COALESCE(SUM(CASE WHEN src = 'qr' THEN n ELSE 0 END),0) AS qr FROM fbo_views WHERE fbo_id = ${id} AND day >= ${since(d)}`);
+    // a visit is one phone or computer on one day from one source, so reloads and back-and-forth don't inflate it; opens counts every load
+    const v = async (d: number) => one(sql`SELECT COUNT(*) AS views, COALESCE(SUM(n),0) AS opens, COUNT(DISTINCT vid) AS devices, COALESCE(SUM(CASE WHEN src = 'qr' THEN 1 ELSE 0 END),0) AS qr FROM fbo_views WHERE fbo_id = ${id} AND day >= ${since(d)}`);
     const [d7, d30, all] = [await v(7), await v(30), await v(100000)];
     const ads = await one(sql`SELECT COALESCE(SUM(impressions),0) AS imp, COALESCE(SUM(clicks),0) AS clk FROM ads WHERE fbo_id = ${id}`);
     const counts = await one(sql`SELECT (SELECT COUNT(*) FROM fbo_recs WHERE fbo_id = ${id} AND hidden = 0) AS places,
@@ -531,8 +611,8 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
       (SELECT COUNT(*) FROM fbo_offers WHERE fbo_id = ${id} AND active = 1 AND (expires_on = '' OR expires_on >= ${todayIso()})) AS offers,
       (SELECT COUNT(*) FROM fbo_intel WHERE fbo_id = ${id} AND value <> '') AS intel,
       (SELECT COUNT(*) FROM fbo_events WHERE fbo_id = ${id} AND kind = 'print') AS prints`);
-    const daily = await rows(sql`SELECT day, SUM(n) AS views, SUM(CASE WHEN src = 'qr' THEN n ELSE 0 END) AS qr FROM fbo_views WHERE fbo_id = ${id} AND day >= ${since(30)} GROUP BY day ORDER BY day`);
-    const pack = (x: any) => ({ views: num(x?.views), devices: num(x?.devices), qr: num(x?.qr) });
+    const daily = await rows(sql`SELECT day, COUNT(*) AS views, SUM(CASE WHEN src = 'qr' THEN 1 ELSE 0 END) AS qr FROM fbo_views WHERE fbo_id = ${id} AND day >= ${since(30)} GROUP BY day ORDER BY day`);
+    const pack = (x: any) => ({ views: num(x?.views), opens: num(x?.opens), devices: num(x?.devices), qr: num(x?.qr) });
     res.json({ d7: pack(d7), d30: pack(d30), all: pack(all), adImpressions: num(ads?.imp), adClicks: num(ads?.clk),
       places: num(counts?.places), favorites: num(counts?.favorites), offers: num(counts?.offers), intel: num(counts?.intel), prints: num(counts?.prints), referrals: num(counts?.referrals), added: num(counts?.added),
       daily: daily.map((d) => ({ day: d.day, views: num(d.views), qr: num(d.qr) })) });
@@ -551,12 +631,14 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
     let placeId: number | null = b.placeId === undefined ? (cur ? cur.place_id : null) : b.placeId ? Number(b.placeId) : null;
     if (placeId != null && !(await one(sql`SELECT id FROM fbo_recs WHERE id = ${placeId} AND fbo_id = ${fid(req)}`))) placeId = null;
     const pick = (k: string, col: string, n: number) => (b[k] != null ? clip(b[k], n) : cur ? cur[col] : "");
+    if (b.expiresOn != null && badDate(b.expiresOn)) throw Object.assign(new Error("That expiration date isn't a real date. Use a date like 12/31/2026, or leave it blank."), { status: 400 });
     return { placeId, title: pick("title", "title", 120), code: pick("code", "code", 40), details: pick("details", "details", 400),
       expiresOn: b.expiresOn != null ? isoDate(String(b.expiresOn)) : cur ? cur.expires_on : "", active: b.active != null ? (b.active ? 1 : 0) : cur ? num(cur.active) : 1 };
   };
   app.get("/api/fbo/offers", requireFbo, async (req, res) => res.json((await rows(sql`SELECT * FROM fbo_offers WHERE fbo_id = ${fid(req)} ORDER BY active DESC, id DESC`)).map(offerOut)));
   app.post("/api/fbo/offers", requireFbo, writeLimit, async (req, res) => {
-    const o = await offerFields(req, req.body || {});
+    let o: Awaited<ReturnType<typeof offerFields>>;
+    try { o = await offerFields(req, req.body || {}); } catch (e: any) { return res.status(e.status || 400).json({ message: e.message }); }
     if (!o.title) return res.status(400).json({ message: "Describe the discount, e.g. \"15% off for crews\"." });
     if (num((await one(sql`SELECT COUNT(*) AS n FROM fbo_offers WHERE fbo_id = ${fid(req)}`))?.n) >= FBO_LIMITS.offers) return res.status(400).json({ message: `Up to ${FBO_LIMITS.offers} discounts during the beta.` });
     const r = await one(sql`INSERT INTO fbo_offers (fbo_id, place_id, title, code, details, expires_on, active, created_at, updated_at, updated_by)
@@ -567,7 +649,8 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
   app.patch("/api/fbo/offers/:id", requireFbo, writeLimit, async (req, res) => {
     const cur = await one(sql`SELECT * FROM fbo_offers WHERE id = ${Number(req.params.id)} AND fbo_id = ${fid(req)}`);
     if (!cur) return res.status(404).json({ message: "Not found" });
-    const o = await offerFields(req, req.body || {}, cur);
+    let o: Awaited<ReturnType<typeof offerFields>>;
+    try { o = await offerFields(req, req.body || {}, cur); } catch (e: any) { return res.status(e.status || 400).json({ message: e.message }); }
     if (!o.title) return res.status(400).json({ message: "Describe the discount." });
     const r = await one(sql`UPDATE fbo_offers SET place_id = ${o.placeId}, title = ${o.title}, code = ${o.code}, details = ${o.details}, expires_on = ${o.expiresOn}, active = ${o.active},
       updated_at = ${now()}, updated_by = ${who(req)} WHERE id = ${num(cur.id)} RETURNING *`);
@@ -587,20 +670,32 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
     res.json(out);
   });
   app.put("/api/fbo/intel", requireFbo, writeLimit, async (req, res) => {
-    const b = req.body || {};
-    const changed: string[] = [];
+    const b = { ...(req.body || {}) };
+    // when the editor was opened (per field), so a teammate's newer save isn't overwritten silently
+    const seen: Record<string, number> = b._seen && typeof b._seen === "object" ? b._seen : {};
+    delete b._seen;
+    const changed: string[] = [], conflicts: { field: string; value: string; updatedBy: string; updatedAt: number }[] = [];
     for (const [k, v] of Object.entries(b)) {
       if (!FBO_INTEL_KEYS.has(k)) continue;
       const val = clip(v, FBO_LIMITS.intel);
-      const cur = await one(sql`SELECT value FROM fbo_intel WHERE fbo_id = ${fid(req)} AND field = ${k}`);
+      const cur = await one(sql`SELECT value, updated_at, updated_by FROM fbo_intel WHERE fbo_id = ${fid(req)} AND field = ${k}`);
       if (cur && cur.value === val) continue;
       if (!cur && !val) continue;
+      if (cur && seen[k] != null && num(cur.updated_at) > Number(seen[k])) { conflicts.push({ field: k, value: cur.value, updatedBy: cur.updated_by, updatedAt: num(cur.updated_at) }); continue; }
       await db().execute(sql`INSERT INTO fbo_intel (fbo_id, field, value, updated_at, updated_by) VALUES (${fid(req)}, ${k}, ${val}, ${now()}, ${who(req)})
         ON CONFLICT (fbo_id, field) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`);
       changed.push(k);
     }
     if (changed.length) { await event(fid(req), "edit", who(req), `intel: ${changed.join(", ")}`); await touch(fid(req)); }
-    res.json({ ok: true, changed });
+    res.json({ ok: !conflicts.length, changed, conflicts });
+  });
+  /** "Still correct": re-date lines without changing them, so crews see they were checked recently. */
+  app.post("/api/fbo/intel/confirm", requireFbo, writeLimit, async (req, res) => {
+    const keys = (Array.isArray(req.body?.fields) ? req.body.fields : []).map(String).filter((k: string) => FBO_INTEL_KEYS.has(k));
+    if (!keys.length) return res.status(400).json({ message: "Nothing to confirm." });
+    const r = await rows(sql`UPDATE fbo_intel SET updated_at = ${now()}, updated_by = ${who(req)} WHERE fbo_id = ${fid(req)} AND value <> '' AND field IN (${sql.join(keys.map((k: string) => sql`${k}`), sql`, `)}) RETURNING field`);
+    if (r.length) { await event(fid(req), "edit", who(req), `intel checked, unchanged: ${r.map((x) => x.field).join(", ")}`); await touch(fid(req)); }
+    res.json({ ok: true, confirmed: r.map((x) => x.field) });
   });
 
   // ---- ads (text-only, the FBO's own airport only)
@@ -614,10 +709,11 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
   });
   const activeAds = async (id: number, except = 0) => num((await one(sql`SELECT COUNT(*) AS n FROM ads WHERE fbo_id = ${id} AND active = 1 AND id <> ${except}`))?.n);
   app.get("/api/fbo/ads", requireFbo, async (req, res) => res.json((await rows(sql`SELECT * FROM ads WHERE fbo_id = ${fid(req)} ORDER BY id DESC`)).map(adOut)));
-  app.post("/api/fbo/ads", requireFbo, writeLimit, async (req, res) => {
+  app.post("/api/fbo/ads", requireFbo, ownerOnly("ads"), writeLimit, async (req, res) => {
     const a = adFields(req.body || {});
     if (!a.headline) return res.status(400).json({ message: "Add a headline." });
     if (!a.url) return res.status(400).json({ message: "Add the web address crews go to when they tap." });
+    if (!a.url.startsWith("https://")) return res.status(400).json({ message: "Ads need a secure web address that starts with https://." });
     const id = fid(req);
     if (num((await one(sql`SELECT COUNT(*) AS n FROM ads WHERE fbo_id = ${id}`))?.n) >= FBO_LIMITS.ads) return res.status(400).json({ message: `Up to ${FBO_LIMITS.ads} ads per account during the beta. Delete an old one first.` });
     if (a.active && (await activeAds(id)) >= FBO_LIMITS.activeAds) return res.status(400).json({ message: `Up to ${FBO_LIMITS.activeAds} ads can run at once. Pause one first.` });
@@ -627,19 +723,20 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
     bustAds(); await event(id, "ad", who(req), `created ad: ${a.headline}`); await touch(id);
     res.json(adOut(r));
   });
-  app.patch("/api/fbo/ads/:id", requireFbo, writeLimit, async (req, res) => {
+  app.patch("/api/fbo/ads/:id", requireFbo, ownerOnly("ads"), writeLimit, async (req, res) => {
     const id = fid(req);
     const cur = await one(sql`SELECT * FROM ads WHERE id = ${Number(req.params.id)} AND fbo_id = ${id}`);
     if (!cur) return res.status(404).json({ message: "Not found" });
     const a = adFields(req.body || {}, cur);
     if (!a.headline || !a.url) return res.status(400).json({ message: "Ads need a headline and a web address." });
+    if (!a.url.startsWith("https://")) return res.status(400).json({ message: "Ads need a secure web address that starts with https://." });
     if (a.active && !num(cur.active) && (await activeAds(id, num(cur.id))) >= FBO_LIMITS.activeAds) return res.status(400).json({ message: `Up to ${FBO_LIMITS.activeAds} ads can run at once. Pause one first.` });
     const r = await one(sql`UPDATE ads SET slot = ${a.slot}, headline = ${a.headline}, body = ${a.body}, cta = ${a.cta}, url = ${a.url}, active = ${a.active},
       target_icao = ${ctx(req).fbo.icao} WHERE id = ${num(cur.id)} RETURNING *`);
     bustAds(); await event(id, "ad", who(req), `${a.active ? "updated" : "paused"} ad: ${a.headline}`); await touch(id);
     res.json(adOut(r));
   });
-  app.delete("/api/fbo/ads/:id", requireFbo, writeLimit, async (req, res) => {
+  app.delete("/api/fbo/ads/:id", requireFbo, ownerOnly("ads"), writeLimit, async (req, res) => {
     const cur = await one(sql`DELETE FROM ads WHERE id = ${Number(req.params.id)} AND fbo_id = ${fid(req)} RETURNING headline`);
     bustAds(); if (cur) await event(fid(req), "ad", who(req), `deleted ad: ${cur.headline}`);
     res.json({ ok: true });
@@ -673,10 +770,13 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
   app.delete("/api/fbo/team/:id", requireFbo, requireOwner, writeLimit, async (req, res) => {
     const uid = Number(req.params.id);
     if (uid === ctx(req).user.id) return res.status(400).json({ message: "You can't remove yourself. Ask another owner." });
-    const u = await one(sql`UPDATE fbo_users SET status = 'removed', password_hash = '' WHERE id = ${uid} AND fbo_id = ${fid(req)} RETURNING email`);
-    await db().execute(sql`DELETE FROM fbo_sessions WHERE user_id = ${uid}`);
-    await db().execute(sql`UPDATE fbo_tokens SET used_at = ${now()} WHERE user_id = ${uid} AND used_at IS NULL`);
-    if (u) { await db().execute(sql`UPDATE fbo_users SET email = ${`removed-${uid}-${u.email}`} WHERE id = ${uid}`); await event(fid(req), "team", who(req), `removed ${u.email}`); }
+    // confirm the person belongs to this FBO before touching their sessions or links
+    const u = await one(sql`UPDATE fbo_users SET status = 'removed', password_hash = '', email = 'removed-' || id || '-' || email
+      WHERE id = ${uid} AND fbo_id = ${fid(req)} AND status <> 'removed' RETURNING id, email`);
+    if (!u) return res.status(404).json({ message: "That person isn't on this account." });
+    await db().execute(sql`DELETE FROM fbo_sessions WHERE user_id = ${num(u.id)}`);
+    await db().execute(sql`UPDATE fbo_tokens SET used_at = ${now()} WHERE user_id = ${num(u.id)} AND fbo_id = ${fid(req)} AND used_at IS NULL`);
+    await event(fid(req), "team", who(req), `removed ${String(u.email).replace(/^removed-\d+-/, "")}`);
     res.json({ ok: true });
   });
 
@@ -701,9 +801,9 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
       (SELECT COUNT(*) FROM ads a WHERE a.fbo_id = f.id AND a.active = 1) AS ads_active,
       (SELECT COALESCE(SUM(impressions),0) FROM ads a WHERE a.fbo_id = f.id) AS ad_imp,
       (SELECT COALESCE(SUM(clicks),0) FROM ads a WHERE a.fbo_id = f.id) AS ad_clk,
-      (SELECT COALESCE(SUM(n),0) FROM fbo_views v WHERE v.fbo_id = f.id AND v.day >= ${d7}) AS views7,
-      (SELECT COALESCE(SUM(n),0) FROM fbo_views v WHERE v.fbo_id = f.id AND v.day >= ${d30}) AS views30,
-      (SELECT COALESCE(SUM(n),0) FROM fbo_views v WHERE v.fbo_id = f.id AND v.src = 'qr' AND v.day >= ${d30}) AS qr30,
+      (SELECT COUNT(*) FROM fbo_views v WHERE v.fbo_id = f.id AND v.day >= ${d7}) AS views7,
+      (SELECT COUNT(*) FROM fbo_views v WHERE v.fbo_id = f.id AND v.day >= ${d30}) AS views30,
+      (SELECT COUNT(*) FROM fbo_views v WHERE v.fbo_id = f.id AND v.src = 'qr' AND v.day >= ${d30}) AS qr30,
       (SELECT COUNT(*) FROM fbo_views v WHERE v.fbo_id = f.id AND v.day >= ${d30}) AS devices30,
       (SELECT COUNT(*) FROM fbo_events e WHERE e.fbo_id = f.id AND e.kind IN ('edit','ad','import') AND e.at > ${now() - DAY}) AS edits24,
       (SELECT COUNT(*) FROM fbo_events e WHERE e.fbo_id = f.id AND e.kind = 'print') AS prints,
@@ -725,6 +825,7 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
         if (num(f.offers_open_ended) > 10) flags.push(`${num(f.offers_open_ended)} discounts with no end date`);
         if (num(f.ad_imp) > 0 && num(f.views30) === 0 && num(f.places) === 0) flags.push("Ads only, no recommendations posted");
         if (num(f.added_spots) > 60) flags.push(`${num(f.added_spots)} new listings added (check for duplicates)`);
+        if (f.verified_at && !f.reviewed_at) flags.push("Business not confirmed yet (no trip-sheet card or ads until you confirm it)");
         if (f.signup_source === "self") {
           if (!f.verified_at) flags.push("Signed up, email not confirmed");
           const dom = String(f.owner_email || "").split("@")[1] || "";
@@ -754,7 +855,8 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
     if (await one(sql`SELECT id FROM fbo_users WHERE email = ${email}`)) return res.status(409).json({ message: "That email already has FBO access." });
     let slug = clip(req.body?.slug, 40).toLowerCase().replace(/[^a-z0-9-]/g, "") || slugFor(name, code);
     for (let i = 2; await one(sql`SELECT id FROM fbo_accounts WHERE slug = ${slug}`); i++) slug = `${slugFor(name, code)}-${i}`;
-    const f = await one(sql`INSERT INTO fbo_accounts (slug, name, icao, created_at, created_by, status) VALUES (${slug}, ${name}, ${code}, ${now()}, ${adminName(req)}, 'active') RETURNING *`);
+    // an account an admin creates has been checked by that admin
+    const f = await one(sql`INSERT INTO fbo_accounts (slug, name, icao, created_at, created_by, status, reviewed_at, reviewed_by) VALUES (${slug}, ${name}, ${code}, ${now()}, ${adminName(req)}, 'active', ${now()}, ${adminName(req)}) RETURNING *`);
     const inv = await inviteUser(num(f.id), email, "owner", adminName(req));
     await event(num(f.id), "created", adminName(req), `account created for ${name} (${code})`);
     await logChange({ kind: "admin", actor: adminName(req), action: "fbo_create", entity: "fbo", entityId: num(f.id), summary: `Created FBO beta account ${name} (${code}) for ${email}` });
@@ -769,9 +871,11 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
     const ads = await rows(sql`SELECT * FROM ads WHERE fbo_id = ${id} ORDER BY id DESC`);
     const offers = await rows(sql`SELECT * FROM fbo_offers WHERE fbo_id = ${id} ORDER BY id DESC`);
     const places = await recsOf(id);
-    const daily = await rows(sql`SELECT day, SUM(n) AS views, SUM(CASE WHEN src = 'qr' THEN n ELSE 0 END) AS qr, COUNT(*) AS devices FROM fbo_views WHERE fbo_id = ${id} AND day >= ${dayKey(now() - 29 * DAY)} GROUP BY day ORDER BY day`);
+    const intel = await rows(sql`SELECT field, value, updated_at, updated_by FROM fbo_intel WHERE fbo_id = ${id} AND value <> ''`);
+    const daily = await rows(sql`SELECT day, COUNT(*) AS views, SUM(CASE WHEN src = 'qr' THEN 1 ELSE 0 END) AS qr, COUNT(DISTINCT vid) AS devices FROM fbo_views WHERE fbo_id = ${id} AND day >= ${dayKey(now() - 29 * DAY)} GROUP BY day ORDER BY day`);
     res.json({ account: accountOut(f), users: users.map((u) => ({ id: num(u.id), email: u.email, name: u.name, role: u.role, status: u.status, createdAt: num(u.created_at), lastLoginAt: u.last_login_at == null ? null : num(u.last_login_at) })),
       events: events.map((e) => ({ at: num(e.at), kind: e.kind, actor: e.actor, detail: e.detail })), ads: ads.map(adOut), offers: offers.map(offerOut), places: places.map((p) => ({ ...placeOut(p), spotStatus: p.spot_status })),
+      intel: intel.map((i) => ({ field: i.field, label: FBO_INTEL_FIELDS.find((x) => x.key === i.field)?.label || i.field, value: i.value, updatedAt: num(i.updated_at), updatedBy: i.updated_by })),
       daily: daily.map((d) => ({ day: d.day, views: num(d.views), qr: num(d.qr), devices: num(d.devices) })) });
   });
   app.patch("/api/admin/fbo/:id", requireAdmin, async (req, res) => {
@@ -781,6 +885,12 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
     const status = req.body?.status === "suspended" ? "suspended" : req.body?.status === "active" ? "active" : f.status;
     const name = req.body?.name != null ? clip(req.body.name, FBO_LIMITS.name) || f.name : f.name;
     await db().execute(sql`UPDATE fbo_accounts SET status = ${status}, name = ${name} WHERE id = ${id}`);
+    // business review: Wheelsdown confirmed the account really is this FBO (trip-sheet cards and ads wait for it)
+    if (req.body?.reviewed != null && !!req.body.reviewed !== !!f.reviewed_at) {
+      await db().execute(sql`UPDATE fbo_accounts SET reviewed_at = ${req.body.reviewed ? now() : null}, reviewed_by = ${req.body.reviewed ? adminName(req) : ""} WHERE id = ${id}`);
+      await event(id, "reviewed", adminName(req), req.body.reviewed ? "business confirmed by Wheelsdown" : "business review withdrawn by Wheelsdown");
+      await logChange({ kind: "admin", actor: adminName(req), action: "fbo_review", entity: "fbo", entityId: id, summary: `${req.body.reviewed ? "Confirmed" : "Withdrew confirmation of"} FBO ${name}` });
+    }
     if (status === "suspended") await db().execute(sql`DELETE FROM fbo_sessions WHERE user_id IN (SELECT id FROM fbo_users WHERE fbo_id = ${id})`);
     bustAds();
     if (status !== f.status) await event(id, status === "suspended" ? "paused" : "resumed", adminName(req), "by Wheelsdown admin");
@@ -835,7 +945,7 @@ export function registerFbo(app: Express, deps: { requireAdmin: Mw; spots: SpotH
     res.type("application/manifest+json").setHeader("Cache-Control", "no-cache");
     res.send(JSON.stringify({ name: "Wheelsdown for FBOs", short_name: "WD FBO", id: start, start_url: start, scope: start, display: "standalone",
       background_color: "#0B1222", theme_color: "#0B1222",
-      icons: [{ src: "/fbo-icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" }, { src: "/fbo-icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" }, { src: "/fbo-icon-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" }] }));
+      icons: [{ src: "/fbo-icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" }, { src: "/fbo-icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" }, { src: "/fbo-icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" }] }));
   });
 }
 

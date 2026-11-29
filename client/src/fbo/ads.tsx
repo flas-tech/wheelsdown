@@ -21,10 +21,18 @@ export function AdsPage() {
   const patch = useMutation({ mutationFn: ({ id, ...b }: Partial<FboAd> & { id: number }) => api("PATCH", `/api/fbo/ads/${id}`, b), onSuccess: refresh, onError: (e: Error) => toast({ title: e.message, variant: "destructive" }) });
   const del = useMutation({ mutationFn: (id: number) => api("DELETE", `/api/fbo/ads/${id}`), onSuccess: refresh });
   const active = (ads || []).filter((a) => a.active).length;
+  const owner = me.user.role === "owner"; // ads speak for the business, so owners run them
   return (
     <>
       <PageHeader title="Ads" sub={<>Text ads shown to crews searching {me.account.icao} in Wheelsdown, labeled Sponsored. Free during the beta. Up to {FBO_LIMITS.activeAds} can run at once.</>}
-        actions={<button className={btnPrimary} onClick={() => setEditing({ slot: "inline", cta: "Learn more", active: active < FBO_LIMITS.activeAds })} data-testid="button-add-ad"><Plus className="h-4 w-4" />New ad</button>} />
+        actions={owner && <button className={btnPrimary} onClick={() => setEditing({ slot: "inline", cta: "Learn more", active: active < FBO_LIMITS.activeAds })} data-testid="button-add-ad"><Plus className="h-4 w-4" />New ad</button>} />
+      {!owner && <p className="mb-4 rounded-lg bg-muted/60 px-3 py-2 text-sm text-muted-foreground" data-testid="text-ads-owner-only">Only account owners can create, change or pause ads. You can see how they're doing here.</p>}
+      {me.adsServing && !me.account.reviewed && (
+        <div className="mb-4 flex gap-2 rounded-xl border border-primary/40 bg-primary/10 p-3 text-sm" data-testid="text-ads-review">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" />
+          <p>Your ads start running once Wheelsdown confirms your FBO, usually within a business day. Ads need a secure (https) web address.</p>
+        </div>
+      )}
       {!me.adsServing && (
         <div className="mb-4 flex gap-2 rounded-xl border border-primary/40 bg-primary/10 p-3 text-sm" data-testid="text-ads-not-serving">
           <Info className="mt-0.5 h-4 w-4 shrink-0" />
@@ -42,8 +50,8 @@ export function AdsPage() {
                 <p className="text-xs text-muted-foreground">{SLOT_LABEL[a.slot] || a.slot}</p>
               </div>
               <div className="flex flex-col items-end gap-1">
-                <Switch checked={a.active} onCheckedChange={(v) => patch.mutate({ id: a.id, active: v })} aria-label="Running" data-testid={`switch-ad-${a.id}`} />
-                <div className="flex"><button className={btnGhost} aria-label="Edit" onClick={() => setEditing(a)}><Pencil className="h-4 w-4" /></button><button className={btnGhost} aria-label="Delete" onClick={() => { if (confirm("Delete this ad?")) del.mutate(a.id); }}><Trash2 className="h-4 w-4" /></button></div>
+                <Switch checked={a.active} disabled={!owner} onCheckedChange={(v) => patch.mutate({ id: a.id, active: v })} aria-label="Running" data-testid={`switch-ad-${a.id}`} />
+                {owner && <div className="flex"><button className={btnGhost} aria-label="Edit" onClick={() => setEditing(a)}><Pencil className="h-4 w-4" /></button><button className={btnGhost} aria-label="Delete" onClick={() => { if (confirm("Delete this ad?")) del.mutate(a.id); }}><Trash2 className="h-4 w-4" /></button></div>}
               </div>
             </Card>
           ))}

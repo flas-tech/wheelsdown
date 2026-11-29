@@ -22,9 +22,18 @@ import { NAV, NAV_GROUPS, navItemFor, useBack, backLabel, useTrackNav } from "./
 
 const useHashPath = (): [string, (to: string, opts?: { replace?: boolean }) => void] => { const [loc, nav] = useHashLocation(); return [loc.split("?")[0], nav as any]; };
 
+// A campaign ref (?ref=…) is kept for the browser session, so it survives a visit to sign-in and back before signing up.
+const REF_KEY = "wd-fbo-ref", NEXT_KEY = "wd-fbo-next";
+const ss = { get: (k: string) => { try { return sessionStorage.getItem(k) || ""; } catch { return ""; } }, set: (k: string, v: string) => { try { v ? sessionStorage.setItem(k, v) : sessionStorage.removeItem(k); } catch { /* private mode */ } } };
+(() => {
+  const r = new URLSearchParams(window.location.search.slice(1)).get("ref") || new URLSearchParams(window.location.hash.split("?")[1] || "").get("ref") || "";
+  if (r) ss.set(REF_KEY, r.replace(/[^\w.:-]/g, "").slice(0, 60));
+})();
+
+
 export type Me = {
   user: { id: number; fboId: number; email: string; name: string; role: FboRole; onboarded: boolean };
-  account: FboAccount & { publicUrl: string; qrUrl: string; kioskUrl: string; verified: boolean; signupSource: string };
+  account: FboAccount & { publicUrl: string; qrUrl: string; kioskUrl: string; verified: boolean; reviewed: boolean; signupSource: string };
   adsServing: boolean;
   limits: Record<string, number>;
 };
@@ -55,7 +64,12 @@ function Gate() {
   const [welcome, setWelcome] = useState(false);
   useTrackNav();
   const { data: me, isLoading, error } = useQuery<Me>({ queryKey: ["/api/fbo/me", token], queryFn: get("/api/fbo/me"), enabled: !!token });
-  const signedIn = (t: string) => { setFboToken(t); fboQuery.clear(); setToken(t); window.location.hash = "#/"; };
+  // a bookmarked or shared portal page (#/intel, #/team) opens there after signing in instead of on the dashboard
+  useEffect(() => {
+    const h = window.location.hash.replace(/^#/, "");
+    if (!token && h && h !== "/" && !/^\/(signup|invite\/|verify\/)/.test(h)) ss.set(NEXT_KEY, h);
+  }, [token]);
+  const signedIn = (t: string) => { setFboToken(t); fboQuery.clear(); setToken(t); const next = ss.get(NEXT_KEY); ss.set(NEXT_KEY, ""); window.location.hash = next && next.startsWith("/") && !next.startsWith("//") ? "#" + next : "#/"; };
   const signOut = async () => { try { await api("POST", "/api/fbo/logout"); } catch { /* */ } setFboToken(""); fboQuery.clear(); setToken(""); window.location.hash = "#/"; };
 
   if (isInvite) return <AuthFrame><InviteForm token={params!.token} onDone={signedIn} /></AuthFrame>;
@@ -79,16 +93,17 @@ function Gate() {
 function AuthFrame({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen bg-background">
-      <div className="mx-auto grid min-h-screen max-w-5xl items-center gap-10 px-5 py-10 lg:grid-cols-[1.1fr_1fr]">
-        <div className="hidden lg:block">
-          <div className="flex items-center gap-2 text-lg font-semibold"><Logo className="h-9 w-9" />Wheelsdown <span className="rounded-md bg-primary px-1.5 py-0.5 text-xs font-bold text-primary-foreground">FBO</span></div>
-          <h1 className="mt-8 text-3xl font-semibold leading-tight tracking-tight">Your desk's crew recommendations, one scan away.</h1>
+      <div className="mx-auto grid min-h-screen max-w-5xl items-center gap-10 px-5 py-10 lg:grid-cols-[1.1fr_1fr]" style={{ paddingTop: "calc(2.5rem + env(safe-area-inset-top))" }}>
+        <div className="order-2 lg:order-none" data-testid="section-pitch">
+          <div className="hidden items-center gap-2 text-lg font-semibold lg:flex"><Logo className="h-9 w-9" />Wheelsdown <span className="rounded-md bg-primary px-1.5 py-0.5 text-xs font-bold text-primary-foreground">FBO</span></div>
+          <h1 className="text-2xl font-semibold leading-tight tracking-tight lg:mt-8 lg:text-3xl">Your desk's crew recommendations, one scan away.</h1>
           <ul className="mt-6 space-y-3 text-sm text-muted-foreground">
             <li>Post the restaurants and hotels you already send crews to, or upload your existing list.</li>
             <li>Add crew discounts and FBO intel, labeled as coming from you.</li>
             <li>Print a QR card or counter sign that opens your page on any phone.</li>
           </ul>
-          <p className="mt-8 text-xs text-muted-foreground">Free for FBOs. Nothing to install: it works in any browser and can be added to your home screen.</p>
+          <p className="mt-6 text-sm text-muted-foreground">Crews see your picks next to ratings from other crews, so your page stays useful long after the card is printed. Wheelsdown confirms each FBO before its card appears on crews' trip sheets.</p>
+          <p className="mt-6 text-xs text-muted-foreground">Free for FBOs during the beta. Nothing to install: it works in any browser and can be added to your home screen. Questions: <a className="underline" href="mailto:hello@getwheelsdown.com">hello@getwheelsdown.com</a></p>
         </div>
         <div className="w-full max-w-sm justify-self-center rounded-2xl border border-card-border bg-card p-6 shadow-sm">
           <div className="mb-5 flex items-center justify-between lg:hidden">
@@ -102,6 +117,11 @@ function AuthFrame({ children }: { children: ReactNode }) {
   );
 }
 
+/** A visible label above each field (placeholders vanish as you type and aren't read reliably by screen readers). */
+function L({ text, hint, children }: { text: string; hint?: ReactNode; children: ReactNode }) {
+  return <label className="block space-y-1"><span className="text-sm font-medium">{text}</span>{children}{hint && <span className="block text-xs text-muted-foreground">{hint}</span>}</label>;
+}
+
 function LoginForm({ onDone, notice }: { onDone: (t: string) => void; notice?: string }) {
   const [email, setEmail] = useState(""); const [pw, setPw] = useState("");
   const [err, setErr] = useState(notice || ""); const [busy, setBusy] = useState(false);
@@ -110,7 +130,7 @@ function LoginForm({ onDone, notice }: { onDone: (t: string) => void; notice?: s
     <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await api("POST", "/api/fbo/forgot", { email }); setSent(true); } catch (x: any) { setErr(x.message); } setBusy(false); }}>
       <h2 className="text-lg font-semibold">Reset your password</h2>
       {sent ? <p className="text-sm text-muted-foreground" data-testid="text-reset-sent">If that email has FBO access, a reset link is on its way. It works for one hour.</p> : <>
-        <input className={inputCls} type="email" autoComplete="email" placeholder="Work email" value={email} onChange={(e) => setEmail(e.target.value)} data-testid="input-forgot-email" autoFocus />
+        <L text="Work email"><input className={inputCls} type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} data-testid="input-forgot-email" autoFocus /></L>
         {err && <p className="text-sm text-destructive">{err}</p>}
         <button className={cn(btnPrimary, "h-10 w-full")} disabled={!email || busy}>{busy ? <Spinner /> : "Email me a link"}</button>
       </>}
@@ -128,8 +148,8 @@ function LoginForm({ onDone, notice }: { onDone: (t: string) => void; notice?: s
         <h2 className="text-lg font-semibold">Sign in</h2>
         <p className="text-sm text-muted-foreground">For FBO desk and management staff.</p>
       </div>
-      <input className={inputCls} type="email" autoComplete="email" placeholder="Work email" value={email} onChange={(e) => setEmail(e.target.value)} data-testid="input-email" autoFocus />
-      <input className={inputCls} type="password" autoComplete="current-password" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} data-testid="input-password" />
+      <L text="Work email"><input className={inputCls} type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} data-testid="input-email" autoFocus /></L>
+      <L text="Password"><input className={inputCls} type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} data-testid="input-password" /></L>
       {err && <p className="text-sm text-destructive" data-testid="text-login-error">{err}</p>}
       <button className={cn(btnPrimary, "h-10 w-full")} disabled={!email || !pw || busy} data-testid="button-login">{busy ? <Spinner /> : "Sign in"}</button>
       <button type="button" className="text-sm text-muted-foreground underline" onClick={() => setForgot(true)} data-testid="button-forgot">Forgot password?</button>
@@ -140,15 +160,18 @@ function LoginForm({ onDone, notice }: { onDone: (t: string) => void; notice?: s
 
 function SignupForm({ onDone }: { onDone: (t: string) => void }) {
   const { data: cfg } = useQuery<{ open: boolean; passwordMin: number }>({ queryKey: ["/api/fbo/signup"], queryFn: get("/api/fbo/signup") });
-  const ref = new URLSearchParams(window.location.hash.split("?")[1] || window.location.search.slice(1)).get("ref") || "";
+  const ref = new URLSearchParams(window.location.hash.split("?")[1] || window.location.search.slice(1)).get("ref") || ss.get(REF_KEY);
   const [f, setF] = useState({ fboName: "", icao: "", name: "", email: "", password: "", agree: false });
   const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  // look the airport up as it's typed, so a wrong code is caught before the account exists
+  const code = /^[A-Z0-9]{3,4}$/.test(f.icao) ? f.icao : "";
+  const { data: apt, error: aptErr, isFetching: aptBusy } = useQuery<{ icao: string; name: string }>({ queryKey: ["/api/fbo/airport", code], queryFn: get(`/api/fbo/airport/${code}`), enabled: !!code, retry: false, staleTime: Infinity });
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: k === "icao" ? e.target.value.toUpperCase().slice(0, 4) : e.target.value });
   if (cfg && !cfg.open) return <div className="space-y-3"><h2 className="text-lg font-semibold">Sign-up is paused</h2><p className="text-sm text-muted-foreground">Email <a className="underline" href="mailto:hello@getwheelsdown.com">hello@getwheelsdown.com</a> and we'll set up your FBO.</p><a className="text-sm underline" href="#/">Sign in</a></div>;
   return (
     <form className="space-y-3" onSubmit={async (e) => {
       e.preventDefault(); setErr(""); setBusy(true);
-      try { const r = await api<{ token: string }>("POST", "/api/fbo/signup", { ...f, ref }); onDone(r.token); }
+      try { const r = await api<{ token: string; emailSent?: boolean }>("POST", "/api/fbo/signup", { ...f, ref }); ss.set(REF_KEY, ""); if (r.emailSent === false) ss.set("wd-fbo-unsent", "1"); onDone(r.token); }
       catch (x: any) { setErr(x.message); }
       setBusy(false);
     }}>
@@ -156,15 +179,16 @@ function SignupForm({ onDone }: { onDone: (t: string) => void }) {
         <h2 className="text-lg font-semibold">Create your FBO account</h2>
         <p className="text-sm text-muted-foreground">Free. One account per FBO location; invite the rest of your team after.</p>
       </div>
-      <input className={inputCls} placeholder="FBO name, e.g. Signature TEB" value={f.fboName} onChange={set("fboName")} maxLength={120} autoFocus data-testid="input-signup-fbo" />
-      <input className={inputCls} placeholder="Airport code, e.g. KTEB" value={f.icao} onChange={set("icao")} autoCapitalize="characters" data-testid="input-signup-icao" />
-      <input className={inputCls} placeholder="Your name" autoComplete="name" value={f.name} onChange={set("name")} maxLength={80} data-testid="input-signup-name" />
-      <input className={inputCls} type="email" autoComplete="email" placeholder="Work email" value={f.email} onChange={set("email")} data-testid="input-signup-email" />
-      <input className={inputCls} type="password" autoComplete="new-password" placeholder={`Password (${cfg?.passwordMin || 10}+ characters)`} value={f.password} onChange={set("password")} data-testid="input-signup-password" />
+      <L text="FBO name"><input className={inputCls} placeholder="e.g. Signature TEB" value={f.fboName} onChange={set("fboName")} maxLength={120} autoFocus data-testid="input-signup-fbo" /></L>
+      <L text="Airport code" hint={code ? (aptBusy ? "Looking it up…" : apt ? <span className="text-foreground" data-testid="text-signup-airport">{apt.name}</span> : aptErr ? <span className="text-destructive" data-testid="text-signup-airport">We couldn't find {code}. Try the 4-letter ICAO code.</span> : null) : "e.g. KTEB"}>
+        <input className={inputCls} value={f.icao} onChange={set("icao")} autoCapitalize="characters" data-testid="input-signup-icao" /></L>
+      <L text="Your name"><input className={inputCls} autoComplete="name" value={f.name} onChange={set("name")} maxLength={80} data-testid="input-signup-name" /></L>
+      <L text="Work email" hint="We send a link here to publish your page. An email at your FBO's own domain is confirmed fastest."><input className={inputCls} type="email" autoComplete="email" value={f.email} onChange={set("email")} data-testid="input-signup-email" /></L>
+      <L text="Password" hint={`${cfg?.passwordMin || 10} characters or more`}><input className={inputCls} type="password" autoComplete="new-password" value={f.password} onChange={set("password")} data-testid="input-signup-password" /></L>
       <label className="flex items-start gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={f.agree} onChange={(e) => setF({ ...f, agree: e.target.checked })} className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]" data-testid="checkbox-signup-agree" />
         <span>I work for this FBO and agree to the <a className="underline" href="https://getwheelsdown.com/#/terms" target="_blank" rel="noreferrer">Terms</a> and <a className="underline" href="https://getwheelsdown.com/#/privacy" target="_blank" rel="noreferrer">Privacy Policy</a>.</span></label>
       {err && <p className="text-sm text-destructive" data-testid="text-signup-error">{err}</p>}
-      <button className={cn(btnPrimary, "h-10 w-full")} disabled={busy || !f.fboName || !f.icao || !f.name || !f.email || !f.password || !f.agree} data-testid="button-signup">{busy ? <Spinner /> : "Create account"}</button>
+      <button className={cn(btnPrimary, "h-10 w-full")} disabled={busy || !f.fboName || !apt || !f.name || !f.email || !f.password || !f.agree} data-testid="button-signup">{busy ? <Spinner /> : "Create account"}</button>
       <p className="text-sm">Already have an account? <a href="#/" className="font-semibold underline">Sign in</a></p>
     </form>
   );
@@ -202,9 +226,9 @@ function InviteForm({ token, onDone }: { token: string; onDone: (t: string) => v
         <h2 className="text-lg font-semibold">{reset ? "Choose a new password" : `Join ${data.fboName}`}</h2>
         <p className="text-sm text-muted-foreground">{reset ? data.email : <>{data.icao} · signing in as <b>{data.email}</b> ({data.role})</>}</p>
       </div>
-      {!reset && <input className={inputCls} placeholder="Your name" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} data-testid="input-invite-name" autoFocus />}
-      <input className={inputCls} type="password" autoComplete="new-password" placeholder="Password (10+ characters)" value={pw} onChange={(e) => setPw(e.target.value)} data-testid="input-invite-password" />
-      <input className={inputCls} type="password" autoComplete="new-password" placeholder="Confirm password" value={pw2} onChange={(e) => setPw2(e.target.value)} data-testid="input-invite-password2" />
+      {!reset && <L text="Your name"><input className={inputCls} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} data-testid="input-invite-name" autoFocus /></L>}
+      <L text={reset ? "New password" : "Password"} hint="10 characters or more"><input className={inputCls} type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} data-testid="input-invite-password" /></L>
+      <L text="Confirm password"><input className={inputCls} type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} data-testid="input-invite-password2" /></L>
       {err && <p className="text-sm text-destructive" data-testid="text-invite-error">{err}</p>}
       <button className={cn(btnPrimary, "h-10 w-full")} disabled={busy || !pw || (!reset && !name)} data-testid="button-invite-submit">{busy ? <Spinner /> : reset ? "Save password" : "Create my login"}</button>
     </form>
@@ -363,12 +387,18 @@ function Shell() {
 
 function VerifyBanner() {
   const [state, setState] = useState<"" | "busy" | string>("");
+  const [failed, setFailed] = useState(false);
+  // only say the link was sent when the mail service accepted it
+  const unsent = ss.get("wd-fbo-unsent") === "1";
   return (
     <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/50 bg-primary/10 px-4 py-3 text-sm" data-testid="banner-verify">
-      <p><b>Confirm your email to publish your crew page.</b> We sent a link when you signed up. Until then crews who scan your QR code see "not published yet."</p>
-      <button className="rounded-lg border border-border bg-card px-3 py-1.5 text-sm font-medium hover-elevate" disabled={state === "busy"} onClick={async () => { setState("busy"); try { const r = await api<{ email?: string }>("POST", "/api/fbo/verify-resend"); setState(`Sent to ${r.email || "your email"}`); } catch (e: any) { setState(e.message); } }} data-testid="button-resend-verify">
-        {state && state !== "busy" ? state : "Resend the link"}
-      </button>
+      <p><b>Confirm your email to publish your crew page.</b> {unsent ? "We couldn't send the confirmation email when you signed up. Send it again here." : "We sent a link when you signed up; check spam if it isn't there."} Until then crews who scan your QR code see "not published yet."</p>
+      <div className="flex flex-col items-end gap-1">
+        <button className="rounded-lg border border-border bg-card px-3 py-1.5 text-sm font-medium hover-elevate" disabled={state === "busy"} onClick={async () => { setState("busy"); setFailed(false); try { const r = await api<{ email?: string }>("POST", "/api/fbo/verify-resend"); ss.set("wd-fbo-unsent", ""); setState(`Sent to ${r.email || "your email"}`); } catch (e: any) { setFailed(true); setState(e.message); } }} data-testid="button-resend-verify">
+          {state === "busy" ? <Spinner /> : state && !failed ? state : "Send the link again"}
+        </button>
+        {failed && <p className="max-w-xs text-right text-xs text-destructive" data-testid="text-resend-error">{state}</p>}
+      </div>
     </div>
   );
 }

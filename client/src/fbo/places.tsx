@@ -351,9 +351,13 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
   const parsed = useMemo(() => (text.trim() ? mapImport(parseDelimited(text), fallback || null) : null), [text, fallback]);
-  const ok = (parsed?.rows.filter((r) => r.name && r.category) || []).slice(0, FBO_LIMITS.bulkRows);
+  // every row goes to the server with its spreadsheet row number (row 1 is the column names), so rows without a name
+  // or type show up in the preview as problems instead of quietly disappearing
+  const ok = (parsed?.rows || []).slice(0, FBO_LIMITS.bulkRows);
   // the server matches each row against the listings already at the airport, so the preview shows exactly what will happen
-  const [plan, setPlan] = useState<{ row: number; action: string; name: string; match?: string; message?: string }[] | null>(null);
+  const [plan, setPlan] = useState<{ row: number; action: string; name: string; match?: string; message?: string; warning?: string }[] | null>(null);
+  const count = (a: string) => plan?.filter((p) => p.action === a).length ?? 0;
+  const importable = plan ? plan.filter((p) => p.action !== "error" && p.action !== "skip").length : 0;
   const preview = useMutation({
     mutationFn: (m: "skip" | "update") => api<any>("POST", "/api/fbo/recs/bulk", { mode: m, level, rows: ok, dryRun: true }),
     onSuccess: (r) => { setPlan(r.plan); setStep("preview"); }, onError: (e: Error) => toast({ title: e.message, variant: "destructive" }),
@@ -406,23 +410,24 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
         {step === "preview" && parsed && (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-3 text-sm">
-              <span><b>{plan?.filter((p) => p.action === "new").length ?? 0}</b> new, <b>{plan?.filter((p) => p.action === "link").length ?? 0}</b> already on Wheelsdown{parsed.rows.length - ok.length ? `, ${parsed.rows.length - ok.length} need a name or type (left out)` : ""}</span>
+              <span data-testid="text-preview-summary"><b>{count("new")}</b> new, <b>{count("link")}</b> already on Wheelsdown{count("update") ? <>, <b>{count("update")}</b> to update</> : null}{count("skip") ? <>, <b>{count("skip")}</b> skipped</> : null}{count("error") ? <>, <b className="text-destructive">{count("error")}</b> can't be imported</> : null}{plan?.some((p) => p.warning) ? <>, <b>{plan!.filter((p) => p.warning).length}</b> with a discount problem</> : null}</span>
               <label className="ml-auto flex items-center gap-2">If it's already one of your picks
                 <select className={cn(inputCls, "h-8 w-auto")} value={mode} onChange={(e) => { const m = e.target.value as "skip" | "update"; setMode(m); preview.mutate(m); }} data-testid="select-import-mode"><option value="skip">skip it</option><option value="update">update my note</option></select>
               </label>
             </div>
             <div className="max-h-[50vh] overflow-auto rounded-lg border border-border">
               <table className="w-full text-xs">
-                <thead className="sticky top-0 bg-muted text-left"><tr>{["", "Name", "Type", "Level", "Address", "Crew rate", "Fav", "Discount"].map((h) => <th key={h} className="px-2 py-1.5 font-medium">{h}</th>)}</tr></thead>
+                <thead className="sticky top-0 bg-muted text-left"><tr>{["Row", "", "Name", "Type", "Level", "Address", "Crew rate", "Fav", "Discount"].map((h) => <th key={h} className="px-2 py-1.5 font-medium">{h}</th>)}</tr></thead>
                 <tbody>
                   {ok.map((r, i) => {
                     const p = plan?.[i]; const s = p ? (ACTION[p.action] + (p.match && p.match !== r.name ? ` (${p.match})` : "") + (p.message ? `: ${p.message}` : "")) : "…";
                     return (
-                      <tr key={i} className="border-t border-border">
+                      <tr key={i} className={cn("border-t border-border", p?.action === "error" && "bg-destructive/5")} data-testid={`row-import-${r._row}`}>
+                        <td className="px-2 py-1.5 tabular-nums text-muted-foreground">{r._row}</td>
                         <td className="whitespace-nowrap px-2 py-1.5"><span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold", p?.action === "new" ? "bg-primary/20" : p?.action === "error" ? "bg-destructive/15 text-destructive" : "bg-muted")}>{s}</span></td>
                         <td className="px-2 py-1.5 font-medium">{r.name}</td><td className="px-2 py-1.5">{r.category ? FBO_CAT_LABEL[r.category] : "—"}</td><td className="whitespace-nowrap px-2 py-1.5">{(r.level || (r.favorite ? "recommended" : level)) === "listed" ? "List only" : "Recommend"}</td>
                         <td className="px-2 py-1.5 text-muted-foreground">{r.address}</td><td className="px-2 py-1.5">{r.crewRate}</td><td className="px-2 py-1.5">{r.favorite ? "★" : ""}</td>
-                        <td className="px-2 py-1.5">{[r.code, r.offer].filter(Boolean).join(" · ")}</td>
+                        <td className="px-2 py-1.5">{[r.code, r.offer, r.expires ? `until ${r.expires}` : ""].filter(Boolean).join(" · ")}{p?.warning && <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400">{p.warning}</div>}</td>
                       </tr>
                     );
                   })}
@@ -430,13 +435,14 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
               </table>
             </div>
             {parsed.rows.length > FBO_LIMITS.bulkRows && <p className="text-sm text-destructive">Only the first {FBO_LIMITS.bulkRows} rows will be imported. Upload the rest in a second batch.</p>}
-            <div className="flex justify-between gap-2"><button className={btn} onClick={() => setStep("input")}><ArrowLeft className="h-4 w-4" />Back</button><button className={btnPrimary} disabled={!ok.length || run.isPending} onClick={() => run.mutate()} data-testid="button-run-import">{run.isPending ? <Spinner /> : `Import ${ok.length}`}</button></div>
+            <div className="flex justify-between gap-2"><button className={btn} onClick={() => setStep("input")}><ArrowLeft className="h-4 w-4" />Back</button><button className={btnPrimary} disabled={!importable || run.isPending} onClick={() => run.mutate()} data-testid="button-run-import">{run.isPending ? <Spinner /> : `Import ${importable}`}</button></div>
           </div>
         )}
         {step === "done" && result && (
           <div className="space-y-3">
             <p className="text-sm" data-testid="text-import-result"><b>{result.added}</b> new listings added, <b>{result.linked}</b> existing listings recommended, <b>{result.updated}</b> updated, <b>{result.skipped}</b> skipped{result.offers ? <>, <b>{result.offers}</b> discounts created</> : null}. They're on your list and live on your crew page. Switch any of them between List only and List and recommend from the list.</p>
-            {result.errors?.length > 0 && <ul className="list-disc pl-5 text-xs text-destructive">{result.errors.slice(0, 20).map((e: any) => <li key={e.row}>Row {e.row}: {e.message}</li>)}</ul>}
+            {result.errors?.length > 0 && <ul className="list-disc pl-5 text-xs text-destructive">{result.errors.slice(0, 30).map((e: any) => <li key={e.row}>Row {e.row}: {e.message}</li>)}</ul>}
+            {result.warnings?.length > 0 && <ul className="list-disc pl-5 text-xs text-amber-700 dark:text-amber-400">{result.warnings.slice(0, 30).map((e: any) => <li key={e.row}>Row {e.row}: {e.message}</li>)}</ul>}
             <div className="flex justify-end"><button className={btnPrimary} onClick={onClose}>Done</button></div>
           </div>
         )}

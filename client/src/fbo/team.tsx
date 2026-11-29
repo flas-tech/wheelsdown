@@ -86,17 +86,21 @@ export function ProfilePage() {
     onError: (e: Error) => toast({ title: e.message, variant: "destructive" }),
   });
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
+  // the name and contact details speak for the business, so only owners change them
+  const owner = me.user.role === "owner";
+  const lock = owner ? {} : { disabled: true, title: "Only account owners can change this" };
   return (
     <>
       <PageHeader title="FBO profile" sub="The header of your crew page. Your airport and page address are set by Wheelsdown so printed QR codes keep working." />
+      {!owner && <p className="mb-3 max-w-3xl rounded-lg bg-muted/60 px-3 py-2 text-sm text-muted-foreground" data-testid="text-profile-editor">Only account owners can change the FBO name, phone, email and website. You can update the address and the line for crews.</p>}
       <Card className="max-w-3xl">
         <form className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-          <Field label="FBO name" className="sm:col-span-2"><input className={inputCls} value={f.name} onChange={set("name")} maxLength={FBO_LIMITS.name} data-testid="input-profile-name" /></Field>
+          <Field label="FBO name" className="sm:col-span-2"><input className={inputCls} value={f.name} onChange={set("name")} maxLength={FBO_LIMITS.name} {...lock} data-testid="input-profile-name" /></Field>
           <Field label="Airport"><input className={inputCls} value={`${a.icao}${a.airportName ? " · " + a.airportName : ""}`} disabled /></Field>
           <Field label="Crew page address"><input className={inputCls} value={a.publicUrl.replace(/^https?:\/\//, "")} disabled /></Field>
-          <Field label="Desk phone"><input className={inputCls} value={f.phone} onChange={set("phone")} maxLength={40} inputMode="tel" data-testid="input-profile-phone" /></Field>
-          <Field label="Desk email (not shown to crews)"><input className={inputCls} value={f.email} onChange={set("email")} maxLength={200} type="email" data-testid="input-profile-email" /></Field>
-          <Field label="Website"><input className={inputCls} value={f.website} onChange={set("website")} maxLength={400} data-testid="input-profile-website" /></Field>
+          <Field label="Desk phone"><input className={inputCls} value={f.phone} onChange={set("phone")} maxLength={40} inputMode="tel" {...lock} data-testid="input-profile-phone" /></Field>
+          <Field label="Desk email (not shown to crews)"><input className={inputCls} value={f.email} onChange={set("email")} maxLength={200} type="email" {...lock} data-testid="input-profile-email" /></Field>
+          <Field label="Website"><input className={inputCls} value={f.website} onChange={set("website")} maxLength={400} {...lock} data-testid="input-profile-website" /></Field>
           <Field label="Address"><input className={inputCls} value={f.address} onChange={set("address")} maxLength={FBO_LIMITS.short} data-testid="input-profile-address" /></Field>
           <Field label="A line for crews" className="sm:col-span-2" hint={<Counter value={f.about} max={FBO_LIMITS.about} />}><textarea className={areaCls} rows={3} value={f.about} onChange={set("about")} maxLength={FBO_LIMITS.about} placeholder="Welcome to KBED. Ask the desk for a crew car, we're open 24 hours." data-testid="input-profile-about" /></Field>
           <div className="flex justify-end sm:col-span-2"><button className={btnPrimary} disabled={save.isPending} data-testid="button-save-profile">{save.isPending ? <Spinner /> : "Save"}</button></div>
@@ -116,6 +120,11 @@ export function AccountPage() {
     onSuccess: () => { fboQuery.invalidateQueries({ queryKey: ["/api/fbo/me"] }); setPw(""); setNpw(""); toast({ title: "Saved" }); },
     onError: (e: Error) => toast({ title: e.message, variant: "destructive" }),
   });
+  const revoke = useMutation({
+    mutationFn: (scope: "me" | "team") => api<{ signedOut: number }>("POST", "/api/fbo/sessions/revoke", { scope }),
+    onSuccess: (r) => toast({ title: r.signedOut ? `Signed out ${r.signedOut} other session${r.signedOut > 1 ? "s" : ""}` : "No other sessions were signed in" }),
+    onError: (e: Error) => toast({ title: e.message, variant: "destructive" }),
+  });
   return (
     <>
       <PageHeader title="My login" sub={me.user.email} />
@@ -132,6 +141,14 @@ export function AccountPage() {
             <Field label="New password (10+ characters)"><input className={inputCls} type="password" autoComplete="new-password" value={npw} onChange={(e) => setNpw(e.target.value)} /></Field>
             <button className={btnPrimary} disabled={!pw || npw.length < 10 || save.isPending}>Change password</button>
           </form>
+        </Card>
+        <Card className="md:col-span-2">
+          <p className="text-sm font-semibold">Signed in somewhere you shouldn't be?</p>
+          <p className="mt-1 text-sm text-muted-foreground">Sign out of every other browser, like a shared desk computer or a lost phone. This one stays signed in.{me.user.role === "owner" ? " As an owner you can also sign out everyone on the account." : ""}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" className={btn} disabled={revoke.isPending} onClick={() => revoke.mutate("me")} data-testid="button-signout-others">Sign out my other devices</button>
+            {me.user.role === "owner" && <button type="button" className={btn} disabled={revoke.isPending} onClick={() => { if (confirm("Sign out everyone on this account except you? They'll need to sign in again.")) revoke.mutate("team"); }} data-testid="button-signout-team">Sign out everyone else</button>}
+          </div>
         </Card>
       </div>
     </>

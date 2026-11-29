@@ -751,11 +751,14 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const icaos = parseRoute(String(req.query.icaos || ""));
     const hidden = await fboHiddenAdIds();
     const all = (await storage.listAds()).filter((a) => a.active && !hidden.has(a.id));
-    res.json(all.filter((a) => !a.targetIcao || icaos.includes(a.targetIcao)));
+    // advertisers see their own numbers in their dashboards; the public list doesn't carry them
+    res.json(all.filter((a) => !a.targetIcao || icaos.includes(a.targetIcao)).map(({ impressions, clicks, ...a }: any) => a));
   });
   app.post("/api/ads/:id/:kind", writeLimit, async (req, res) => {
     const kind = req.params.kind === "click" ? "clicks" : "impressions";
-    if (!untracked(req)) await storage.trackAd(id(req), kind);
+    // only count ads that are actually running, so made-up ids or paused ads can't be inflated
+    const live = !untracked(req) && (await storage.listAds()).some((a) => a.id === id(req) && a.active) && !(await fboHiddenAdIds()).has(id(req));
+    if (live) await storage.trackAd(id(req), kind);
     track(req, kind === "clicks" ? "ad_click" : "ad_impression", String(id(req)));
     res.json({ ok: true });
   });
