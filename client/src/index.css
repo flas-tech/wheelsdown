@@ -336,6 +336,10 @@
 .font-code { font-family: var(--font-mono); letter-spacing: 0.02em; font-feature-settings: "zero" 1; }
 .tabular { font-variant-numeric: tabular-nums; }
 .taxi-sign { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); }
+/* audit WD-20: the yellow accent is too light to read as text on a light screen, so the crew app darkens it there;
+   on its dark navy panels (and in dark mode) it stays the bright brand yellow */
+html[data-app="crew"]:not(.dark) .text-primary { color: hsl(38 92% 30%); }
+html[data-app="crew"]:not(.dark) :is([class*="bg-[#0"], [class*="bg-[#1"], [class*="bg-[#2A"], .bg-foreground, .bg-black, [class*="bg-slate-9"]) .text-primary { color: hsl(var(--primary)); }
 .pb-safe { padding-bottom: max(env(safe-area-inset-bottom), 0.5rem); }
 /* bottom tab bar: pinned to the visible bottom even when iOS leaves the layout short after the keyboard closes
    (see lib/viewportFix.ts), and out of the way while typing */

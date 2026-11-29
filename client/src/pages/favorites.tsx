@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link } from "wouter";
 import { useQuery } from "@tanstack/react-query";
+import { LoadError } from "@/components/LoadError";
 import { Heart, ClipboardList, Search, X } from "lucide-react";
 import type { SpotWithStats } from "@shared/schema";
 import { useAuth } from "@/lib/auth";
@@ -9,7 +10,7 @@ import { SpotCard } from "./home";
 
 export default function FavoritesPage() {
   const { me, openAuth } = useAuth();
-  const { data, isLoading } = useQuery<SpotWithStats[]>({ queryKey: ["/api/me/favorites"], enabled: !!me });
+  const { data, isLoading, isError, refetch } = useQuery<SpotWithStats[]>({ queryKey: ["/api/me/favorites"], enabled: !!me });
   const [q, setQ] = useState("");
 
   const groups = useMemo(() => {
@@ -51,7 +52,9 @@ export default function FavoritesPage() {
 
       {isLoading && <div className="space-y-3"><Skeleton className="h-28 rounded-2xl" /><Skeleton className="h-28 rounded-2xl" /></div>}
 
-      {!isLoading && !data?.length && (
+      {isError && <LoadError what="your favorites" onRetry={() => refetch()} testId="favorites-error" />}
+
+      {!isLoading && !isError && !data?.length && (
         <div className="rounded-2xl border border-dashed border-border p-6 text-center space-y-2" data-testid="text-favorites-empty">
           <Heart className="mx-auto h-7 w-7 text-muted-foreground" />
           <p className="text-sm font-medium">No favorites yet</p>

@@ -285,6 +285,8 @@ export const updateMeSchema = z.object({
   aircraft: z.string().transform((v) => v.split(",").map((s) => s.trim()).filter(Boolean).join(",")).refine(validAircraftList, `Pick up to ${MAX_AIRCRAFT} aircraft from the list`).optional(),
   bio: z.string().trim().max(BIO_MAX, `Keep it to ${BIO_MAX} characters`).optional(),
   interests: z.array(z.string().refine((v) => INTEREST_IDS.includes(v), "Pick from the list")).max(MAX_INTERESTS, `Pick up to ${MAX_INTERESTS}`).optional(),
+  /** required only when the recovery email changes (audit WD-9); never saved */
+  currentPassword: z.string().max(200).optional(),
 });
 export const loginSchema = z.object({ handle: z.string().trim().toLowerCase(), password: z.string() });
 export const forgotSchema = z.object({ email: z.string().trim().toLowerCase().email("Enter the email on your account") });

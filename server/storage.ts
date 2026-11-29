@@ -92,9 +92,14 @@ async function withStats(rows: Spot[], voter = ""): Promise<SpotWithStats[]> {
   const vs = await d.select().from(votes).where(and(eq(votes.targetType, "spot"), inArray(votes.targetId, ids)));
   const byId = new Map<number, Vote[]>();
   vs.forEach((v) => byId.set(v.targetId, [...(byId.get(v.targetId) || []), v]));
+  // the poster's own vote doesn't count toward the trust level (audit WD-3); it still shows as theirs
+  const vetFor = (list: Vote[], owner: number | null, me: string) => {
+    const own = owner ? `u:${owner}` : "";
+    return { ...computeVet(list.filter((v) => v.voter !== own), me), myVote: (me && list.find((v) => v.voter === me)?.value) || 0 };
+  };
   // moderation details (held edits, notes) never leave the server through public listing data
   return rows.map((r) => ({
-    ...r, pendingEdit: null, modNote: "", modAttempts: 0, avgRating: m.get(r.id)?.avg ?? null, reviewCount: m.get(r.id)?.n ?? 0, airport: aps.get(r.icao), vet: computeVet(byId.get(r.id) || [], voter),
+    ...r, pendingEdit: null, modNote: "", modAttempts: 0, avgRating: m.get(r.id)?.avg ?? null, reviewCount: m.get(r.id)?.n ?? 0, airport: aps.get(r.icao), vet: vetFor(byId.get(r.id) || [], r.userId, voter),
     goArounds: m.get(r.id)?.go ?? 0,
     ...crewCost(r.category, r.costLevel, m.get(r.id)?.costs || []),
   }));
@@ -250,9 +255,24 @@ export class DatabaseStorage {
     const d = db();
     await d.delete(votes).where(and(eq(votes.targetType, targetType), eq(votes.targetId, targetId), eq(votes.voter, voter)));
     if (value !== 0) await d.insert(votes).values({ targetType, targetId, voter, value: value > 0 ? 1 : -1, reason: value < 0 ? reason : "", createdAt: Date.now() });
-    if (targetType === "spot") {
+    if (targetType === "spot" && value < 0) {
+      // only established accounts (a week old, not the poster) can pull a listing into review, so a burst of
+      // fresh sign-ups can't knock a vetted listing out of results (audit WD-3). It goes to the moderation
+      // queue with a log entry, where an admin can approve it back.
       const s = await this.getSpot(targetId);
-      if (s && s.status === "live" && shouldAutoHold(s.vet)) await this.updateSpot(targetId, { status: "pending" });
+      if (s && s.status === "live") {
+        const weekAgo = Date.now() - 7 * 86400_000;
+        const vs = await this.listSpotVotes(targetId);
+        const ids = vs.map((v) => Number(String(v.voter).replace(/^u:/, ""))).filter((n) => Number.isInteger(n) && n > 0);
+        const old = new Set((ids.length ? await db().select({ id: users.id, at: users.createdAt }).from(users).where(inArray(users.id, ids)) : [])
+          .filter((u) => u.at <= weekAgo && u.id !== s.userId).map((u) => `u:${u.id}`));
+        const vet = computeVet(vs.filter((v) => old.has(v.voter)));
+        if (shouldAutoHold(vet)) {
+          await this.updateSpot(targetId, { status: "pending" });
+          await this.logMod({ kind: "spot", targetId, actor: "system", action: "hold", problem: "downvotes",
+            reason: `Held for review after ${vet.down} down / ${vet.up} up from established members. Approve to put it back.` });
+        }
+      }
     }
   }
   listSpotVotes(spotId: number) {
@@ -516,8 +536,8 @@ export class DatabaseStorage {
       const b = computePoints(act, u.id, u.bonusPoints);
       const anon = !!u.anonymous;
       return {
-        id: u.id, handle: anon && !admin ? "" : u.handle, displayName: admin ? u.displayName : publicName(u), crewRole: u.crewRole, homeBase: u.homeBase || "",
-        anonymous: anon, participation: b.participation, points: b.total, tierId: tierFor(b.total).tier.id, createdAt: u.createdAt, aircraft: u.aircraft || "",
+        id: u.id, handle: anon && !admin ? "" : u.handle, displayName: admin ? u.displayName : publicName(u), crewRole: u.crewRole, homeBase: anon && !admin ? "" : u.homeBase || "", // anonymous means no home base on lists either (audit WD-1)
+        anonymous: anon, participation: b.participation, points: b.total, tierId: tierFor(b.total).tier.id, createdAt: u.createdAt, aircraft: anon && !admin ? "" : u.aircraft || "",
         bio: anon && !admin ? "" : u.bio || "", interests: anon && !admin ? [] : parseInterests(u.interests), wrightNo: admin ? u.wrightNo ?? null : null, // not on lists or the leaderboard; the Logbook and crew profile show it
         ...(admin ? { email: u.email } : {}),
       };

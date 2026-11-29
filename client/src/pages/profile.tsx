@@ -256,9 +256,12 @@ export function ProfileSettings() {
   const meInterests = (me?.interests || []).join(",");
   useEffect(() => { if (me) setF({ displayName: me.displayName, crewRole: me.crewRole, homeBase: me.homeBase, anonymous: me.anonymous, email: me.email || "", aircraft: me.aircraft || "", bio: me.bio || "", interests: me.interests || [] }); }, [me?.id, me?.displayName, me?.crewRole, me?.homeBase, me?.anonymous, me?.email, me?.aircraft, me?.bio, meInterests]);
   const dirty = !!me && (f.displayName !== me.displayName || f.crewRole !== me.crewRole || f.homeBase !== me.homeBase || f.anonymous !== me.anonymous || f.email !== (me.email || "") || f.aircraft !== (me.aircraft || "") || f.bio.trim() !== (me.bio || "") || f.interests.join(",") !== meInterests);
+  const [pw, setPw] = useState("");
+  const emailChanged = !!me && f.email.toLowerCase() !== (me.email || "").toLowerCase();
   const m = useMutation({
-    mutationFn: async () => (await apiRequest("PATCH", "/api/me", { ...f, bio: f.bio.trim() })).json(),
+    mutationFn: async () => (await apiRequest("PATCH", "/api/me", { ...f, bio: f.bio.trim(), ...(emailChanged ? { currentPassword: pw } : {}) })).json(),
     onSuccess: (next) => {
+      setPw("");
       queryClient.setQueryData(["/api/me"], next);
       queryClient.invalidateQueries();
       toast({ title: "Profile saved", description: `Your posts now read "${publicName(next)}".` });
@@ -313,8 +316,15 @@ export function ProfileSettings() {
         <span className="text-xs font-medium text-muted-foreground">Email (private, for password reset)</span>
         <input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value.trim() })} placeholder="you@example.com" autoComplete="email" data-testid="input-profile-email" className={inputCls + " mt-1"} />
       </label>
+      {emailChanged && (
+        <label className="block" data-testid="field-profile-current-password">
+          <span className="text-xs font-medium text-muted-foreground">Current password (needed to change your email)</span>
+          <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" data-testid="input-profile-current-password" className={inputCls + " mt-1"} />
+          {me.email && <span className="mt-1 block text-[11px] text-muted-foreground">We'll let your old address know it was changed.</span>}
+        </label>
+      )}
       <PostAsToggle anonymous={f.anonymous} onChange={(a) => setF({ ...f, anonymous: a })} name={f.displayName || "Your name"} role={f.crewRole} />
-      <button disabled={!dirty || m.isPending} onClick={() => m.mutate()} data-testid="button-profile-save" className="h-10 px-5 rounded-full taxi-sign text-sm font-semibold hover-elevate disabled:opacity-40">
+      <button disabled={!dirty || m.isPending || (emailChanged && !pw)} onClick={() => m.mutate()} data-testid="button-profile-save" className="h-10 px-5 rounded-full taxi-sign text-sm font-semibold hover-elevate disabled:opacity-40">
         {m.isPending ? "Saving…" : "Save profile"}
       </button>
       {f.anonymous !== me.anonymous && <p className="text-[11px] text-muted-foreground">Changing this also updates the name on everything you've already posted.</p>}

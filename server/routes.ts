@@ -3,8 +3,8 @@ import { registerOps, logChange } from "./ops";
 import type { Server } from "node:http";
 import { rateLimit } from "express-rate-limit";
 import { timingSafeEqual } from "node:crypto";
-import { storage } from "./storage";
-import { sendEmail, resetEmail } from "./email";
+import { storage, checkPassword } from "./storage";
+import { sendEmail, resetEmail, emailChangedEmail } from "./email";
 import {
   insertSpotSchema, insertReviewSchema, insertAdSchema, CATEGORIES, signupSchema, loginSchema, updateMeSchema, forgotSchema, resetSchema, type User,
 } from "@shared/schema";
@@ -63,7 +63,7 @@ const SUPER_ADMIN_IDS = new Set((process.env.SUPER_ADMIN_IDS || "5,6").split(","
 const byAdmin = (req: Request, reason: string) => { const n = (req as any).adminName; return n ? (reason ? `${reason} (by ${n})` : `By ${n}`) : reason; };
 export const isSuperAdmin = (u?: User | null) => !!u && SUPER_ADMIN_IDS.has(u.id);
 async function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  const key = String(req.headers["x-admin-key"] || req.query.key || "");
+  const key = String(req.headers["x-admin-key"] || ""); // header only: a key in a link ends up in logs and history (audit WD-6)
   if (ADMIN_KEY && key && safeEq(key, ADMIN_KEY)) return next();
   try { const u = await userOf(req); if (isSuperAdmin(u)) { (req as any).adminName = u!.displayName; return next(); } } catch { /* fall through */ }
   return res.status(401).json({ message: "Admin key required" });
@@ -240,7 +240,21 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const bad = await checkBio(p.data.bio);
       if (bad) return res.status(400).json({ message: bad });
     }
-    try { res.json(await storage.me(await storage.updateUser((req as any).user.id, p.data))); }
+    // changing the recovery email takes the current password, and the old address hears about it (audit WD-9)
+    const cur = (req as any).user as User;
+    const { currentPassword, ...data } = p.data;
+    const oldEmail = (cur.email || "").toLowerCase();
+    const emailChanged = data.email !== undefined && data.email !== oldEmail;
+    if (emailChanged && !(currentPassword && cur.passwordHash && (await checkPassword(currentPassword, cur.passwordHash))))
+      return res.status(400).json({ message: currentPassword ? "Your current password isn't right." : "Enter your current password to change your email.", needPassword: true });
+    try {
+      const out = await storage.me(await storage.updateUser(cur.id, data));
+      if (emailChanged && oldEmail) {
+        const { text, html } = emailChangedEmail(cur.displayName, data.email || "");
+        sendEmail(oldEmail, "Your Wheelsdown email was changed", text, html).catch(() => { /* best effort */ });
+      }
+      res.json(out);
+    }
     catch (e: any) { res.status(e.status || 500).json({ message: e.message }); }
   });
   app.delete("/api/me", requireUser, authLimit, async (req, res) => {
@@ -255,14 +269,20 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json({ ok: true });
   });
   app.get("/api/me/contributions", requireUser, async (req, res) => res.json(await storage.userContributions((req as any).user.id)));
-  app.get("/api/crew", async (_req, res) => res.json(await storage.publicUsers()));
+  // signed out: names, ranks and points only; home bases, bios and interests are for members (audit WD-1)
+  const forGuest = <T extends { homeBase?: string; bio?: string; interests?: string[]; aircraft?: string; handle?: string }>(u: T): T => ({ ...u, homeBase: "", bio: "", interests: [], aircraft: "", handle: "" });
+  app.get("/api/crew", async (req, res) => { const list = await storage.publicUsers(); res.json((await userOf(req)) ? list : list.map(forGuest)); });
   app.get("/api/club", async (_req, res) => res.json(await storage.wrightClub()));
   /** Full leaderboard: ?q= name or handle, ?base= home airport (any form), paged with offset/limit. */
-  app.get("/api/leaderboard", async (req, res) => res.json(await storage.leaderboard({
-    q: String(req.query.q || "").slice(0, 60), base: String(req.query.base || "").slice(0, 4),
-    offset: Number(req.query.offset) || 0, limit: Number(req.query.limit) || 50, around: Number(req.query.around) || undefined,
-  })));
-  app.get("/api/leaderboard/bases", async (_req, res) => res.json(await storage.homeBases()));
+  app.get("/api/leaderboard", async (req, res) => {
+    const member = !!(await userOf(req));
+    const r = await storage.leaderboard({
+      q: String(req.query.q || "").slice(0, 60), base: member ? String(req.query.base || "").slice(0, 4) : "",
+      offset: Number(req.query.offset) || 0, limit: Number(req.query.limit) || 50, around: Number(req.query.around) || undefined,
+    });
+    res.json(member ? r : { ...r, rows: r.rows.map(forGuest), around: r.around ? { ...r.around, rows: r.around.rows.map(forGuest) } : null });
+  });
+  app.get("/api/leaderboard/bases", async (req, res) => res.json((await userOf(req)) ? await storage.homeBases() : []));
 
   // ---------- favorites (private, no points) ----------
   // the newest release notes this member has seen (so What's new shows once per release, on any device)
@@ -349,6 +369,12 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const voter = await voterOf(req);
     const value = Number(req.body?.value);
     if (![1, -1, 0].includes(value)) return res.status(400).json({ message: "value must be 1, -1 or 0" });
+    // the target has to exist, be live and belong to someone else (audit WD-3, WD-8); clearing a vote is always allowed
+    const me = (req as any).user as User;
+    const t = type === "spot" ? await storage.getSpot(id(req)) : await storage.getReview(id(req));
+    if (!t) return res.status(404).json({ message: "Not found" });
+    if (value !== 0 && ((t as any).status ?? "live") !== "live") return res.status(409).json({ message: "This isn't open for votes yet." });
+    if (value !== 0 && (t as any).userId === me.id) return res.status(400).json({ message: type === "spot" ? "You can't vote on your own listing." : "You can't vote on your own rating." });
     await storage.vote(type, id(req), voter, value, String(req.body?.reason || "").slice(0, 40));
     res.json({ ok: true });
   };

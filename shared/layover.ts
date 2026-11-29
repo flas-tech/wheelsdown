@@ -42,6 +42,9 @@ export type Metar = {
   tempC: number | null; dewC: number | null; windDir: number | "VRB" | null; windKt: number | null; gustKt: number | null;
   visibility: string | null; ceilingFt: number | null; clouds: string; wx: string;
 };
+/** METARs are issued about hourly; one more than two hours old is not current conditions (audit WD-7). */
+export const METAR_STALE_MS = 2 * 3600_000;
+export const metarStale = (m: Pick<Metar, "observedAt"> | null | undefined, now = Date.now()) => !m || !m.observedAt || now - m.observedAt > METAR_STALE_MS;
 
 export type TodayPick = { id: number; name: string; category: string; milesFromField: number; avgRating: number | null; reviewCount: number; rated: boolean; icao?: string; address?: string | null; lat?: number | null; lng?: number | null; /** an AI pick in the briefing (negative id, no listing page yet) */ ai?: boolean };
 export type TodayResp = {

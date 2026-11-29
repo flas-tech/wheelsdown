@@ -384,7 +384,7 @@ function Posted({ mine }: { mine: Meetup }) {
         </button>
       )}
       <ThreadButton meetupId={mine.id} className="mt-3 mr-2 inline-flex h-9 items-center gap-1.5 rounded-full border border-border px-3.5 text-xs font-semibold hover-elevate disabled:opacity-50" />
-      <button type="button" onClick={() => end.mutate()} disabled={end.isPending} className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-full border border-border px-3.5 text-xs font-semibold hover-elevate" data-testid={`button-meetup-end-${mine.id}`}><LogOut className="h-3.5 w-3.5" />{upcoming(mine) ? "Cancel it" : "End it"}</button>
+      <button type="button" onClick={() => { if (window.confirm(upcoming(mine) ? "Cancel this plan? Your crew will no longer see it." : "End this plan? Your crew will no longer see it.")) end.mutate(); }} disabled={end.isPending} className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-full border border-border px-3.5 text-xs font-semibold hover-elevate" data-testid={`button-meetup-end-${mine.id}`}><LogOut className="h-3.5 w-3.5" />{upcoming(mine) ? "Cancel it" : "End it"}</button>
     </section>
   );
 }

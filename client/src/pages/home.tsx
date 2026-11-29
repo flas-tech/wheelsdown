@@ -1,4 +1,6 @@
 import { GuestLock, countGuestSearch, guestSearches } from "@/lib/guest";
+import { LoadError } from "@/components/LoadError";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { GuestJoinPrompt } from "@/lib/guestPrompt";
 import { useQuery } from "@tanstack/react-query";
@@ -62,6 +64,9 @@ const SpotsMap = lazy(() => import("@/lib/spotsMap"));
 
 type SearchResp = { legs: { code: string; airport: Airport | null }[]; spots: SpotWithStats[]; guestLimited?: boolean };
 
+/** Distance for "Closest": a listing saved without a distance or a map pin (stored as 0) sorts last, not first. FBOs sit on the field. */
+const distKey = (x: SpotWithStats) => x.milesFromField == null || (x.milesFromField === 0 && x.lat == null && x.category !== "fbo") ? Infinity : x.milesFromField;
+
 function useDebounced<T>(v: T, ms = 300) {
   const [d, setD] = useState(v);
   useEffect(() => {
@@ -100,6 +105,7 @@ function Prompt({ onPick }: { onPick: (c: Category) => void }) {
           <br />
           <span className="text-muted-foreground">What are you looking for?</span>
         </h1>
+        <p className="mt-2 text-sm text-muted-foreground" data-testid="text-tagline">Free layover guide for business aviation crews. Food, things to do, hotels and FBOs, rated by crews who've been there.</p>
       </section>
 
       <div className="grid grid-cols-2 gap-3">
@@ -226,7 +232,7 @@ function Results({ routeRef }: { routeRef: React.RefObject<HTMLInputElement> }) 
   const tripR = useTrip();
   const cat = s.category!;
   const route = useDebounced(s.route.trim());
-  const { data, isLoading } = useQuery<SearchResp>({
+  const { data, isLoading, isError, refetch } = useQuery<SearchResp>({
     queryKey: ["/api/search", route],
     queryFn: async () => (await apiRequest("GET", `/api/search?route=${encodeURIComponent(route)}`)).json(),
   });
@@ -275,7 +281,7 @@ function Results({ routeRef }: { routeRef: React.RefObject<HTMLInputElement> }) 
     const sorters = {
       trusted: (a: SpotWithStats, b: SpotWithStats) => trustScore(b.vet) - trustScore(a.vet) || (b.avgRating ?? 0) - (a.avgRating ?? 0),
       rating: (a: SpotWithStats, b: SpotWithStats) => (b.avgRating ?? 0) - (a.avgRating ?? 0) || b.reviewCount - a.reviewCount,
-      close: (a: SpotWithStats, b: SpotWithStats) => (a.milesFromField ?? 0) - (b.milesFromField ?? 0),
+      close: (a: SpotWithStats, b: SpotWithStats) => distKey(a) - distKey(b), // unknown distance goes last (audit WD-32)
       new: (a: SpotWithStats, b: SpotWithStats) => b.createdAt - a.createdAt,
     };
     // hotels from the member's own rewards programs first, then the chosen order
@@ -305,6 +311,8 @@ function Results({ routeRef }: { routeRef: React.RefObject<HTMLInputElement> }) 
 
   const legs = data?.legs || [];
   const icaos = legs.filter((l) => l.airport).map((l) => l.airport!.icao);
+  const isPhone = useIsMobile();
+  const countReady = !isLoading && !isError && s.route.trim() === route && !(route && icaos.length === 0);
   // Group by airport in route order
   const groups = useMemo(() => {
     if (!route) return [{ icao: "", label: "All picks", spots: filtered }];
@@ -472,7 +480,7 @@ function Results({ routeRef }: { routeRef: React.RefObject<HTMLInputElement> }) 
             autoCapitalize="characters"
             autoCorrect="off"
             spellCheck={false}
-            data-testid="input-route"
+            data-testid="input-route" data-no-draft
             className="min-w-0 flex-1 h-full bg-transparent px-3 font-code text-base tracking-wider placeholder:text-muted-foreground/60 placeholder:tracking-normal focus:outline-none"
           />
           {s.route ? (
@@ -523,11 +531,13 @@ function Results({ routeRef }: { routeRef: React.RefObject<HTMLInputElement> }) 
           <button onClick={() => set({ browse: false, view: "list", focus: null })} className="text-xs font-medium text-primary" data-testid="button-exit-browse">Back to highlights</button>
         </div>
       )}
-      {s.view === "map" ? (
+      {/* on the map, and on phones, filters fold away so results stay near the top (audit WD-21) */}
+      {s.view === "map" || isPhone ? (
         <MapFilters active={[s.time && showTime, s.pace && showPace, s.food && showPace, s.act && showTime, s.rewards && showRewards, budget != null, s.vettedOnly, s.source !== "all"].filter(Boolean).length}>{filtersEl}</MapFilters>
       ) : filtersEl}
 
-      {s.view === "list" && <AdBanner slot="top" icaos={icaos} />}
+      {/* phones get the in-list ad after the first results instead of one above them */}
+      {s.view === "list" && !isPhone && <AdBanner slot="top" icaos={icaos} />}
 
       {cat === "fbo" && s.view === "list" && icaos.length > 0 && <RampChecks icaos={icaos.filter((v, i, x) => x.indexOf(v) === i)} />}
 
@@ -536,10 +546,11 @@ function Results({ routeRef }: { routeRef: React.RefObject<HTMLInputElement> }) 
         reason="Create a free account to see crew tips, addresses and every crew note." className={guestN >= 3 ? "border-solid bg-primary/10" : undefined} />}
 
       <div className="flex items-center justify-between pt-1">
-        <p className="text-sm text-muted-foreground" data-testid="text-result-count">
+        {/* no count while the search is still settling or the airport didn't match (a typo used to show the nationwide total, audit WD-19) */}
+        {countReady ? <p className="text-sm text-muted-foreground" data-testid="text-result-count">
           <span className="font-semibold text-foreground tabular">{filtered.length}</span> {catWord} {filtered.length === 1 ? "pick" : "picks"}{s.view === "map" && aiOnMap.length > 0 && <> + <span className="font-semibold text-violet-700 dark:text-violet-300 tabular">{aiOnMap.length}</span> AI</>}{s.view === "map" && " on the map"}
           {bucket && <> within {bucket.sub}</>}
-        </p>
+        </p> : <span />}
         {s.view === "list" && <select
           value={s.sort}
           onChange={(e) => set({ sort: e.target.value as SearchState["sort"] })}
@@ -577,6 +588,8 @@ function Results({ routeRef }: { routeRef: React.RefObject<HTMLInputElement> }) 
             )}
           </div>
         )
+      ) : isError && !data ? (
+        <LoadError what="results" onRetry={() => refetch()} testId="search-error" />
       ) : isLoading ? (
         <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28 rounded-2xl" />)}</div>
       ) : route && icaos.length === 0 ? (

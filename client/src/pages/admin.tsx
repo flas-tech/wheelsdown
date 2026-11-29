@@ -365,7 +365,6 @@ function Bulk() {
     onSuccess: (r) => { setResult(r); invalidateAll(); toast({ title: `Imported: ${r.created} new, ${r.updated} updated` }); },
     onError: (e: Error) => toast({ title: "Import failed", description: e.message, variant: "destructive" }),
   });
-  const exportUrl = `${API_BASE}/api/admin/export.csv?key=${encodeURIComponent(ADMIN_KEY)}`;
   return (
     <div className="mt-3 grid gap-4 lg:grid-cols-[1fr_320px]">
       <div className="space-y-3 rounded-2xl border border-card-border bg-card p-4">
@@ -407,9 +406,7 @@ function Bulk() {
             setTimeout(() => URL.revokeObjectURL(a.href), 1000);
           }}><Download className="h-4 w-4" />Download CSV</button>
         ) : (
-          ADMIN_KEY
-            ? <a href={exportUrl} target="_blank" rel="noopener noreferrer" className={btnPrimary} data-testid="link-export"><Download className="h-4 w-4" />Download CSV</a>
-            : <button className={btnPrimary} data-testid="link-export" onClick={async () => {
+          <button className={btnPrimary} data-testid="link-export" onClick={async () => {
                 const r = await adm("GET", "/api/admin/export.csv"); const url = URL.createObjectURL(await r.blob());
                 const a = document.createElement("a"); a.href = url; a.download = "wheelsdown-spots.csv"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
               }}><Download className="h-4 w-4" />Download CSV</button>

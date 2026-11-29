@@ -89,9 +89,13 @@ export function computePoints(data: Data, userId: number, bonus = 0): PointsBrea
   const mySpotIds = new Set(mySpots.map((s) => s.id));
   const myReviews = data.reviews.filter((r) => r.userId === userId && (r.status ?? "live") === "live");
   const myReviewIds = new Set(myReviews.map((r) => r.id));
-  const spotVotes = (id: number) => data.votes.filter((v) => v.targetType === "spot" && v.targetId === id) as any;
+  // the owner's own vote never counts toward their listing's trust level (audit WD-3)
+  const spotVotes = (id: number) => data.votes.filter((v) => v.targetType === "spot" && v.targetId === id && v.voter !== voter) as any;
   const listingsVetted = mySpots.filter((s) => computeVet(spotVotes(s.id)).level === "vetted").length;
-  const votes = data.votes.filter((v) => v.voter === voter).length;
+  // only votes on real, live listings and ratings by someone else earn points (audit WD-8)
+  const liveSpot = new Set(data.spots.filter((s) => earns(s) && s.userId !== userId).map((s) => s.id));
+  const liveReview = new Set(data.reviews.filter((r) => (r.status ?? "live") === "live" && r.userId !== userId).map((r) => r.id));
+  const votes = data.votes.filter((v) => v.voter === voter && (v.targetType === "spot" ? liveSpot.has(v.targetId) : liveReview.has(v.targetId))).length;
   const upvotesReceived = data.votes.filter((v) => v.targetType === "spot" && mySpotIds.has(v.targetId) && v.value > 0 && v.voter !== voter).length;
   const helpfulReceived = data.votes.filter((v) => v.targetType === "review" && myReviewIds.has(v.targetId) && v.value > 0 && v.voter !== voter).length;
   const detailedReviews = myReviews.filter((r) => (r.comment || "").trim().length >= 40).length;

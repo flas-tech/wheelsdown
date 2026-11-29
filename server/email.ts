@@ -18,6 +18,21 @@ export async function sendEmail(to: string, subject: string, text: string, html?
   return r.ok;
 }
 
+/** Sent to the previous address when a member changes their recovery email (audit WD-9). */
+export function emailChangedEmail(name: string, next: string) {
+  const masked = next ? next.replace(/^(.).*(@.*)$/, "$1***$2") : "";
+  const text = `Hi ${name},
+
+The recovery email on your Wheelsdown account was just ${next ? `changed to ${masked}` : "removed"}.
+
+If you did this, there's nothing to do. If you didn't, reply to this email right away so we can lock the account.
+
+Wheels down,
+The Wheelsdown crew`;
+  const html = `<p>Hi ${escapeHtml(name)},</p><p>The recovery email on your Wheelsdown account was just ${next ? `changed to <b>${escapeHtml(masked)}</b>` : "removed"}.</p>
+<p>If you did this, there's nothing to do. If you didn't, reply to this email right away so we can lock the account.</p><p>Wheels down,<br>The Wheelsdown crew</p>`;
+  return { text, html };
+}
 export function resetEmail(name: string, link: string) {
   const text = `Hi ${name},
 

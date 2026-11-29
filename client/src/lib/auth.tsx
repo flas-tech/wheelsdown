@@ -205,10 +205,10 @@ function AuthDialog({ open, onOpenChange, reason, onAuthed }: { open: boolean; o
         </div>
         <form onSubmit={submit} className="space-y-3" data-testid="form-auth">
           {mode === "forgot" ? (
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" data-testid="input-forgot-email" className={inputCls} />
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" aria-label="Email on your account" data-testid="input-forgot-email" className={inputCls} />
           ) : (<>
-          <input value={handle} onChange={(e) => setHandle(e.target.value.toLowerCase().replace(/\s/g, ""))} placeholder={mode === "login" ? "Handle or email" : "Handle (e.g. fo_jane)"} autoCapitalize="none" autoComplete="username" data-testid="input-auth-handle" className={inputCls} />
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={mode === "signup" ? "Password (8+ characters)" : "Password"} autoComplete={mode === "signup" ? "new-password" : "current-password"} data-testid="input-auth-password" className={inputCls} />
+          <input value={handle} onChange={(e) => setHandle(e.target.value.toLowerCase().replace(/\s/g, ""))} placeholder={mode === "login" ? "Handle or email" : "Handle (e.g. fo_jane)"} aria-label={mode === "login" ? "Handle or email" : "Handle"} autoCapitalize="none" autoComplete="username" data-testid="input-auth-handle" className={inputCls} />
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={mode === "signup" ? "Password (8+ characters)" : "Password"} aria-label="Password" autoComplete={mode === "signup" ? "new-password" : "current-password"} data-testid="input-auth-password" className={inputCls} />
           </>)}
           {mode === "login" && (
             <button type="button" onClick={() => { setMode("forgot"); setErr(""); setEmail(handle.includes("@") ? handle : ""); }} data-testid="button-forgot" className="text-xs text-primary font-medium">Forgot password?</button>
@@ -216,14 +216,14 @@ function AuthDialog({ open, onOpenChange, reason, onAuthed }: { open: boolean; o
           {mode === "signup" && (
             <>
               {inviter && <p className="rounded-lg bg-primary/10 px-3 py-2 text-xs" data-testid="text-invited-by">Invited by <span className="font-semibold">{inviter}</span>. Signing up gives them credit for the invite.</p>}
-              <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Display name (shown on your posts)" data-testid="input-auth-name" className={inputCls} />
+              <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="Display name (shown on your posts)" aria-label="Display name" data-testid="input-auth-name" className={inputCls} />
               <div className="grid grid-cols-[1fr_96px] gap-2">
-                <select value={crewRole} onChange={(e) => setRole(e.target.value)} data-testid="select-auth-role" className={inputCls}>
+                <select value={crewRole} onChange={(e) => setRole(e.target.value)} aria-label="Crew role" data-testid="select-auth-role" className={inputCls}>
                   {ROLES.map((r) => <option key={r}>{r}</option>)}
                 </select>
-                <input value={homeBase} onChange={(e) => setBase(e.target.value.toUpperCase().slice(0, 4))} placeholder="Base" data-testid="input-auth-base" className={cn(inputCls, "font-code uppercase")} />
+                <input value={homeBase} onChange={(e) => setBase(e.target.value.toUpperCase().slice(0, 4))} placeholder="Base" aria-label="Home base airport" data-testid="input-auth-base" className={cn(inputCls, "font-code uppercase")} />
               </div>
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email (optional, for password reset)" autoComplete="email" data-testid="input-auth-email" className={inputCls} />
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email (optional, for password reset)" autoComplete="email" aria-label="Email (optional, for password reset)" data-testid="input-auth-email" className={inputCls} />
               <PostAsToggle anonymous={anonymous} onChange={setAnon} name={displayName || "Your name"} role={crewRole} />
               <label className="flex items-start gap-2.5 text-xs text-muted-foreground">
                 <input type="checkbox" checked={accept} onChange={(e) => setAccept(e.target.checked)} data-testid="checkbox-terms" className="mt-0.5 h-4 w-4 accent-[hsl(var(--primary))]" />

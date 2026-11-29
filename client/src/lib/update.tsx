@@ -11,11 +11,16 @@ declare const __BUILD_ID__: string;
 const BUILT = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "";
 let base: string | null = null;
 let ready = false;
+// "Later" means later: no automatic reload for the rest of this visit (audit WD-17)
+let later = false;
+// something typed on this screen that hasn't been left yet (an unfinished listing, rating or note); leaving the screen clears it
+let edited = false;
+const SKIP = new Set(["search", "checkbox", "radio", "range", "button", "submit"]);
 
 const busy = () => {
   const a = document.activeElement as HTMLElement | null;
   const typing = !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable);
-  return typing || !!document.querySelector("[role=dialog]");
+  return typing || edited || !!document.querySelector("[role=dialog]");
 };
 
 type Check = "current" | "update" | "offline";
@@ -36,7 +41,7 @@ async function check(): Promise<Check> {
     if (again) { ready = true; window.dispatchEvent(new Event(EVENT)); return "update"; }
     ready = true;
     // coming back to the app: nothing is in progress, so just reload
-    if (document.visibilityState === "visible" && !busy()) { window.location.reload(); return "update"; }
+    if (document.visibilityState === "visible" && !busy() && !later) { window.location.reload(); return "update"; }
     window.dispatchEvent(new Event(EVENT));
     return "update";
   } catch { return "offline"; /* try again next time */ }
@@ -53,9 +58,19 @@ export async function checkForUpdate(): Promise<Check> {
 export function installUpdateCheck() {
   if (IS_STATIC) return; // the demo has no server
   void check();
+  document.addEventListener("input", (e) => {
+    const t = e.target as HTMLInputElement | null;
+    if (!t || (t.tagName === "INPUT" && SKIP.has(t.type))) return;
+    // search boxes and airport-code fields aren't drafts
+    if (t.closest?.("[data-no-draft]") || /^search/i.test(t.placeholder || "") || (t.maxLength > 0 && t.maxLength <= 4)) return;
+    edited = true;
+  }, true);
+  // a new screen, or a saved form, means nothing is left half-typed
+  window.addEventListener("hashchange", () => { edited = false; });
+  document.addEventListener("submit", () => { edited = false; }, true);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
-    if (ready && !busy()) { window.location.reload(); return; }
+    if (ready && !busy() && !later) { window.location.reload(); return; }
     void check();
   });
   window.addEventListener("pageshow", (e) => { if ((e as PageTransitionEvent).persisted) void check(); });
@@ -79,7 +94,7 @@ export function UpdateBar() {
         <button type="button" onClick={() => window.location.reload()} className="inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3 font-semibold text-[#0B1222]" data-testid="button-update-now">
           <RefreshCw className="h-3.5 w-3.5" />Update
         </button>
-        <button type="button" onClick={() => setShow(false)} className="h-8 rounded-full px-2 text-white/70 hover:text-white" data-testid="button-update-later">Later</button>
+        <button type="button" onClick={() => { later = true; setShow(false); }} className="h-8 rounded-full px-2 text-white/70 hover:text-white" data-testid="button-update-later">Later</button>
       </div>
     </div>
   );

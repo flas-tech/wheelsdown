@@ -1,6 +1,7 @@
 // Admin: Overview, Error log, Change log and AI picks. Read-mostly screens; the only writes are resolving errors
 // and hiding/refreshing AI picks, and those land in the Change log too.
 import { useEffect, useMemo, useState } from "react";
+import { LoadError } from "@/components/LoadError";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Download, Eye, EyeOff, Loader2, RefreshCw, RotateCcw, Search, Sparkles, X } from "lucide-react";
 import { queryClient } from "@/lib/queryClient";
@@ -61,7 +62,7 @@ type Overview = {
   recentChanges: { id: number; kind: string; actor: string; summary: string; at: number }[];
 };
 export function OverviewPanel({ api, go, stats }: { api: AdmApi; go: (tab: string) => void; stats?: Record<string, number> }) {
-  const { data, isLoading } = useQuery<Overview>({ queryKey: ["/api/admin/overview"], queryFn: api.admGet("/api/admin/overview"), refetchInterval: 60_000 });
+  const { data, isLoading, isError, refetch } = useQuery<Overview>({ queryKey: ["/api/admin/overview"], queryFn: api.admGet("/api/admin/overview"), refetchInterval: 60_000 });
   const cards: { label: string; value: React.ReactNode; sub?: string; tab: string; alert?: boolean; id: string }[] = data ? [
     { id: "live-spots", label: "Live listings", value: data.listings, sub: `${data.pending} waiting for review`, tab: "spots" },
     { id: "crew-accounts", label: "Crew accounts", value: data.users, sub: `${data.newUsers} new this week`, tab: "users" },
@@ -74,7 +75,7 @@ export function OverviewPanel({ api, go, stats }: { api: AdmApi; go: (tab: strin
   ] : [];
   return (
     <div className="space-y-5" data-testid="panel-overview">
-      {isLoading || !data ? <Skeleton className="h-40 rounded-xl" /> : (
+      {isError && !data ? <LoadError what="the overview" onRetry={() => refetch()} testId="overview-error" /> : isLoading || !data ? <Skeleton className="h-40 rounded-xl" /> : (
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {cards.map((c) => (
             <button key={c.id} type="button" onClick={() => go(c.tab)} data-testid={`card-overview-${c.id}`}
@@ -146,7 +147,7 @@ export function ErrorLog({ api }: { api: AdmApi }) {
   const [sel, setSel] = useState<Set<number>>(new Set());
   const dq = useDebounced(q);
   const qs = new URLSearchParams({ status, source, level, days: String(days), q: dq, limit: String(limit) }).toString();
-  const { data, isLoading, isFetching, refetch } = useQuery<ErrResp>({ queryKey: ["/api/admin/errors", qs], queryFn: api.admGet(`/api/admin/errors?${qs}`), refetchInterval: 30_000 });
+  const { data, isLoading, isFetching, isError, refetch } = useQuery<ErrResp>({ queryKey: ["/api/admin/errors", qs], queryFn: api.admGet(`/api/admin/errors?${qs}`), refetchInterval: 30_000 });
   useEffect(() => { setSel(new Set()); setLimit(50); }, [status, source, level, days, dq]);
   const resolve = useMutation({
     mutationFn: async (v: { ids: number[]; reopen?: boolean }) => (await api.adm("POST", "/api/admin/errors/resolve", v)).json() as Promise<{ updated: number }>,
@@ -216,7 +217,7 @@ export function ErrorLog({ api }: { api: AdmApi }) {
         </div>
       )}
 
-      {isLoading ? <Skeleton className="h-48 rounded-xl" /> : !rows.length ? (
+      {isError && !data ? <LoadError what="the error board" onRetry={() => refetch()} testId="errors-error" /> : isLoading ? <Skeleton className="h-48 rounded-xl" /> : !rows.length ? (
         <p className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground" data-testid="text-errors-empty">
           <CheckCircle2 className="h-4 w-4 text-emerald-600" />{q || source !== "all" || level !== "all" ? "No errors match these filters." : status === "open" ? "No open errors. Nice." : "Nothing here."}
         </p>
@@ -300,7 +301,7 @@ export function ChangeLog({ api }: { api: AdmApi }) {
   const [notes, setNotes] = useState(false);
   const dq = useDebounced(q);
   const qs = new URLSearchParams({ kind, entity, actor, days: String(days), q: dq, limit: String(limit) }).toString();
-  const { data, isLoading } = useQuery<ChangeResp>({ queryKey: ["/api/admin/changes", qs], queryFn: api.admGet(`/api/admin/changes?${qs}`), refetchInterval: 60_000 });
+  const { data, isLoading, isError, refetch } = useQuery<ChangeResp>({ queryKey: ["/api/admin/changes", qs], queryFn: api.admGet(`/api/admin/changes?${qs}`), refetchInterval: 60_000 });
   useEffect(() => setLimit(50), [kind, entity, actor, days, dq]);
   const rows = data?.rows || [];
   const fk = data?.facets.kind || {};
@@ -368,7 +369,7 @@ export function ChangeLog({ api }: { api: AdmApi }) {
         </div>
       </div>
 
-      {isLoading ? <Skeleton className="h-48 rounded-xl" /> : !rows.length ? (
+      {isError && !data ? <LoadError what="the change log" onRetry={() => refetch()} testId="changes-error" /> : isLoading ? <Skeleton className="h-48 rounded-xl" /> : !rows.length ? (
         <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground" data-testid="text-changes-empty">No changes match these filters.</p>
       ) : (
         <div className="space-y-4">

@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { ChevronRight, Loader2, PlaneLanding, Users } from "lucide-react";
 import type { Meetup, TodayResp } from "@shared/layover";
+import { metarStale } from "@shared/layover";
 import { apiRequest } from "@/lib/queryClient";
 import { getPosition, type NearAirport } from "@/lib/geo";
 import { RampHere } from "@/lib/rampChecks";
@@ -92,7 +93,7 @@ export function TodayCard() {
         </div>
         <div className="shrink-0 text-right">
           <p className="font-code text-lg font-bold">{time}</p>
-          {m && <p className="mt-0.5 flex items-center justify-end gap-1.5 text-xs">{m.flightCat && <span className={cn("rounded px-1.5 font-code text-[10px] font-bold", CAT[m.flightCat])}>{m.flightCat}</span>}{m.tempC != null && <span>{cToF(m.tempC)}°F</span>}</p>}
+          {m && !metarStale(m) && <p className="mt-0.5 flex items-center justify-end gap-1.5 text-xs">{m.flightCat && <span className={cn("rounded px-1.5 font-code text-[10px] font-bold", CAT[m.flightCat])}>{m.flightCat}</span>}{m.tempC != null && <span>{cToF(m.tempC)}°F</span>}</p>}
         </div>
       </div>
       <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/10 pt-3">

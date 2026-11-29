@@ -53,7 +53,7 @@ export default function CrewPage() {
     <div className="space-y-5">
       <header>
         <h1 className="text-xl font-semibold">Crew leaderboard</h1>
-        <p className="text-sm text-muted-foreground mt-1">Everyone keeping the network vetted, ranked by points. Search for a person or a home base.</p>
+        <p className="text-sm text-muted-foreground mt-1">Everyone keeping the network vetted, ranked by points. Search for a person{me ? " or a home base" : ""}.</p>
         {me && (
           <div className="mt-3 inline-flex rounded-full border border-border p-0.5" role="tablist">
             {([["/crew", "Leaderboard"], ["/following", "Following"], ["/followers", "Followers"]] as const).map(([href, label]) => (
@@ -86,14 +86,15 @@ export default function CrewPage() {
         </Link>
       )}
 
-      <div className="grid grid-cols-[1fr_7.5rem] gap-2" data-testid="panel-crew-search">
+      <div className={cn("grid gap-2", me ? "grid-cols-[1fr_7.5rem]" : "grid-cols-1")} data-testid="panel-crew-search">
         <label className="relative block">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name or @handle" aria-label="Search crew by name or handle" data-testid="input-crew-search"
             className="h-11 w-full rounded-xl border border-input bg-card pl-9 pr-8 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-ring" />
           {q && <button type="button" aria-label="Clear name search" onClick={() => setQ("")} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-muted-foreground"><X className="h-4 w-4" /></button>}
         </label>
-        <div className="relative">
+        {/* home bases are for members (audit WD-1) */}
+        {me && <div className="relative">
           <PlaneLanding className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input value={base} onChange={(e) => setBase(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4))} placeholder="Base" aria-label="Home base airport code" data-testid="input-crew-base"
             autoCapitalize="characters" autoCorrect="off" spellCheck={false}
@@ -106,7 +107,7 @@ export default function CrewPage() {
               ))}
             </ul>
           )}
-        </div>
+        </div>}
       </div>
       <p className="-mt-3 text-[11px] text-muted-foreground" data-testid="text-crew-count">
         {first ? (filtered ? `${first.total} of ${first.crewTotal} crew match${first.base ? ` · base ${first.base}` : ""}` : all ? `${first.crewTotal} crew, in rank order` : first.crewTotal > TOP ? `Top ${TOP} of ${first.crewTotal} crew` : `${first.crewTotal} crew ranked`) : "\u00a0"}

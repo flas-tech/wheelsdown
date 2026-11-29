@@ -1,6 +1,6 @@
 // Layover Today (Version 0, admins only): one screen for the airport you're at.
 import { BackButton } from "@/lib/tripNav";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import { useSearch } from "@/pages/home";
@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { DirectionsButton } from "@/lib/directions";
 import { ComingUpTrips } from "./tripHome";
 import type { Meetup, Metar, TodayPick, TodayResp } from "@shared/layover";
+import { metarStale } from "@shared/layover";
 import { NasBanner, ForecastCard, AbroadCard, ShuttleCalls } from "@/lib/layoverTools";
 import { getPosition, type NearAirport } from "@/lib/geo";
 import { useTrip } from "@/lib/experience";
@@ -65,7 +66,15 @@ function Today() {
     enabled: !trip || geoDone,
     queryKey: key, queryFn: async () => (await apiRequest("GET", `/api/preview/today${code ? `?icao=${encodeURIComponent(code)}` : ""}`)).json(), staleTime: 60_000, retry: false,
   });
-  const go = (c: string) => { const v = c.trim().toUpperCase(); if (v.length >= 3) { setCode(v); setTyped(""); } };
+  // an airport the crew chose (typed, tapped or linked) wins over a location fix that arrives later (audit WD-18)
+  const chose = useRef(!!urlCode);
+  const go = (c: string) => { const v = c.trim().toUpperCase(); if (v.length >= 3) { chose.current = true; setGeoDone(true); setCode(v); setTyped(""); } };
+  // a link to another airport on this same screen (#/today?icao=…) updates the field shown
+  useEffect(() => {
+    const on = () => { const c = new URLSearchParams(window.location.hash.split("?")[1] || "").get("icao")?.toUpperCase(); if (c) go(c); };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []); // eslint-disable-line
   // remember the field on screen, so Home opens on it next time (when location doesn't say otherwise)
   useEffect(() => { if (trip && data?.icao) try { localStorage.setItem(LAST, data.icao); } catch { /* */ } }, [trip, data?.icao]);
   const hide = (c: string) => { const v = [...hidden.filter((x) => x !== c), c]; setHidden(v); writeList(HIDDEN, v); };
@@ -80,7 +89,7 @@ function Today() {
     setLocating(true);
     try {
       const f = await nearestField();
-      if (f && (!auto || f.miles <= 25)) { setCode(f.icao); if (!auto) toast({ title: `Nearest field: ${f.icao}`, description: `${f.name} · ${f.miles} mi away` }); }
+      if (f && (!auto || f.miles <= 25)) { chose.current = !auto; setGeoDone(true); setCode(f.icao); if (!auto) toast({ title: `Nearest field: ${f.icao}`, description: `${f.name} · ${f.miles} mi away` }); }
       else if (!auto) toast({ title: "No airport found nearby", description: "Type the code instead." });
     } catch (e) {
       if (!auto) toast({ title: "Location unavailable", description: String((e as Error).message || e), variant: "destructive" });
@@ -99,7 +108,7 @@ function Today() {
         const st = perms?.query ? await perms.query({ name: "geolocation" }).then((p: { state: string }) => p.state).catch(() => "") : "";
         if (st === "denied") return;
         const f = await nearestField(); // asks for location if the phone hasn't decided yet
-        if (f && live) setCode(f.icao);
+        if (f && live && !chose.current) setCode(f.icao);
       } catch { /* location off or no fix: keep the last airport */ }
       finally { clearTimeout(timer); finish(); }
     })();
@@ -332,7 +341,16 @@ function Weather({ m, failed, tz, refreshing, onRefresh }: { m: Metar | null; fa
         <h2 className="flex items-center gap-2 text-sm font-semibold"><Wind className="h-4 w-4" />Weather</h2>
         <button type="button" onClick={onRefresh} className="inline-flex h-8 items-center gap-1 rounded-full px-2 text-xs text-muted-foreground hover-elevate" aria-label="Refresh weather" data-testid="button-today-refresh"><RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />Refresh</button>
       </div>
-      {!m ? <p className="px-4 pb-4 pt-1 text-sm text-muted-foreground" data-testid="text-today-nometar">{failed ? "Weather service isn't answering right now. Try again in a minute." : "No weather station reports near this field."}</p> : (
+      {!m ? <p className="px-4 pb-4 pt-1 text-sm text-muted-foreground" data-testid="text-today-nometar">{failed ? "Weather service isn't answering right now. Try again in a minute." : "No weather station reports near this field."}</p> : metarStale(m) ? (
+        // an old report is not current conditions: no color badge, no big numbers, just the warning and the raw text for reference
+        <div className="px-4 pb-4 pt-2" data-testid="text-today-metar-stale">
+          <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+            <b>Current weather unavailable.</b> The latest report from {m.station || "the nearest station"} was {m.observedAt ? `issued ${ago(m.observedAt)}` : "issued at an unknown time"}, so it isn't shown as current conditions.
+            {" "}<a href={`https://aviationweather.gov/data/metar/?ids=${encodeURIComponent(m.station)}`} target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2">Check aviationweather.gov</a>
+          </p>
+          <p className="mt-2 break-words rounded-lg bg-muted px-2.5 py-2 font-code text-[11px] leading-relaxed text-muted-foreground">{m.raw}</p>
+        </div>
+      ) : (
         <div className="px-4 pb-4 pt-2">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             {m.flightCat && <span className={cn("rounded-md px-2 py-0.5 font-code text-xs font-bold", CAT_COLOR[m.flightCat])} data-testid="badge-today-fltcat">{m.flightCat}</span>}

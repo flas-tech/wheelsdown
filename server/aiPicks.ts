@@ -97,17 +97,21 @@ export async function rowsFor(icao: string): Promise<Row[]> {
 }
 
 /** Status for an airport, starting a background run if it has never been done (or is stale) and the daily cap allows. */
-export async function ensurePicks(icao: string): Promise<AiStatus> {
+export async function ensurePicks(icao: string, canStart = true): Promise<AiStatus> {
   if (!AI_ENABLED) return "off";
   if (running.has(icao) || queue.includes(icao) || running.has(icao + "+") || queue.includes(icao + "+")) return "pending";
   const st = await runState(icao);
   if (st?.status === "ready" && Date.now() - st.at < FRESH_MS) return "ready";
   if (st?.status === "failed" && Date.now() - st.at < RETRY_MS) return "failed";
   if (st?.status === "pending" && Date.now() - st.at < 10 * 60_000) return "pending"; // another server instance is on it
+  // guests read what's already there; only signed-in crews start a paid run (audit WD-13)
+  if (!canStart) return st?.status === "ready" ? "ready" : "none";
+  // the daily cap is kept in the database so a restart doesn't reset it
   const d = new Date().toISOString().slice(0, 10);
-  if (d !== day) { day = d; today = 0; }
+  if (d !== day) { day = d; today = Number(await storage.getSetting(`aipicks_day:${d}`)) || 0; }
   if (today >= DAILY_CAP) return st?.status === "ready" ? "ready" : "none";
   today++;
+  await storage.setSetting(`aipicks_day:${d}`, String(today));
   await setState(icao, "pending");
   queue.push(icao);
   pump();
@@ -380,8 +384,9 @@ export function registerAiPicks(app: Express, o: { requireAdmin: Mw; requireUser
     // all=1: "More places" under crew results, so AI picks show alongside them (never duplicating a crew listing)
     const alongside = req.query.all === "1";
     if (crew.length && !alongside) return res.json({ status: "crew", picks: [] });
-    const status = await ensurePicks(ap.icao);
-    const progs = await programsOf((await o.userOf(req).catch(() => undefined))?.id);
+    const viewer = await o.userOf(req).catch(() => undefined);
+    const status = await ensurePicks(ap.icao, !!viewer);
+    const progs = await programsOf(viewer?.id);
     const prog = (r: Row) => (cat === "stay" && progs.includes(programOf(r) as ProgramId) ? 1 : 0);
     const all = (await rowsFor(ap.icao)).filter((r) => r.category === cat && !(alongside && listed.some((c) => similarity({ name: r.name }, c) >= 0.8)));
     const picks = all.sort((a, b) => prog(b) - prog(a) || (a.miles ?? 99) - (b.miles ?? 99)).map((r) => toCard(r, ap)).filter((c) => !typeQ || matchesFocus(c, typeQ));

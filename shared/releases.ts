@@ -2,6 +2,22 @@
 export type Release = { date: string; sha?: string; title: string; notes: string[] };
 
 export const RELEASES: Release[] = [
+  { date: "2026-11-29", title: "Audit fixes: privacy, fair votes, current weather, safer email changes", notes: [
+    "From the Nov 29 audit (Wheelsdown items only). Signed out visitors see names, ranks and points on Crew and the leaderboard, but no home bases, bios, interests, aircraft or handles; the home-base filter is for members (WD-1). Anonymous members' home base and aircraft are hidden on every list.",
+    "Votes: you can't vote on your own listing or rating, votes on missing or not-yet-live items are refused, and only votes on real live items by someone else count toward points. The poster's own vote no longer counts toward Vetted (WD-3, WD-8).",
+    "Downvote holds: only members whose accounts are at least a week old (not the poster) count toward pulling a listing into review, and each hold is written to the moderation log so an admin can approve it back (WD-3).",
+    "Admin: the footer Admin link shows only to admins; the admin key is accepted only in the request header, not in a link, and the CSV export downloads with the header (WD-6).",
+    "Weather: a METAR more than 2 hours old shows Current weather unavailable with a link to aviationweather.gov instead of a colored VFR/IFR badge; the Home card hides it (WD-7).",
+    "Profile: changing your recovery email asks for your current password, and the old address gets a notice (WD-9).",
+    "AI picks: guests see picks already found but don't start new paid runs; the daily cap is stored in app_settings so a restart doesn't reset it (WD-13).",
+    "New release while you're typing: no automatic reload while something is half-typed on the screen, and Later holds for the rest of the visit (WD-17).",
+    "Layover today: an airport you type or tap wins over a location fix that arrives later, and the spinner stops (WD-18).",
+    "Search: no result count while the search is settling or when the airport didn't match (a typo like KTEBB used to show the nationwide total). Search, Favorites and the admin Overview, Errors and Change log show Couldn't load with Try again instead of looking empty (WD-19).",
+    "Readability: pinch zoom is back, the yellow accent text is darker on light screens (bright on dark panels and in dark mode), and sign-in fields have labels (WD-20).",
+    "Phones: search filters fold into a Filters button and the top ad moves into the list, so results come first (WD-21). Home says Free layover guide for business aviation crews (WD-24).",
+    "Closest sorting puts listings with no known distance last; ending or cancelling a Crew Up plan asks first (WD-32). House ad reads Reach business aviation crews (WD-5). The GitHub Pages demo is noindex with a sample-data banner linking to getwheelsdown.com (WD-27).",
+    "Rollback: redeploy 721b017.",
+  ] },
   { date: "2026-11-22", title: "Moderation: clear choices for duplicate listings", notes: [
     "A new listing the AI flags as a duplicate now shows Combine, Add as separate location and Send to <original author> instead of Approve / Deny.",
     "Combine: the copy comes down, its ratings move to the original (unless that crew member already rated it), and the original's empty address, website, description or crew tip is filled in from the copy. Separate location: it goes live. Send to the original author works as before (they decide from their Logbook).",

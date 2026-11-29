@@ -89,6 +89,12 @@ function Shell() {
   if (loc === "/start") return (<><StartPage /><TourHost /><UpdateBar /><WhatsNewHost /><PushHost unread={unread} /><PushPrompt /></>);
   return (
     <div className="min-h-[100dvh] flex flex-col">
+      {IS_STATIC && (
+        // the old GitHub Pages copy runs on made-up places; point people at the real guide (audit WD-27)
+        <div className="print:hidden bg-[#0B1222] px-4 py-2 text-center text-xs text-white" role="note" data-testid="banner-demo">
+          Sample-data demo with made-up places. <a href="https://getwheelsdown.com" className="font-semibold text-primary underline underline-offset-2" data-testid="link-demo-live">Use the live Wheelsdown at getwheelsdown.com</a>
+        </div>
+      )}
       <header className="print:hidden sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur pt-safe-top px-safe">
         <div className={cn("mx-auto flex h-14 items-center justify-between px-4", isAdmin ? "max-w-6xl" : "max-w-xl")}>
           <Link href={homeHref} onClick={() => setSearch({ category: null })} data-testid="link-home" className="flex items-center gap-2">
