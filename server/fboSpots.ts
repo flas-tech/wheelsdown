@@ -147,7 +147,7 @@ async function aiGate(fresh = false): Promise<AiGate> {
   gateCache = { at: Date.now(), v };
   return v;
 }
-export async function aiSearchOn(fboId: number) { const g = await aiGate(); return g.audience === "all" || g.fbos.includes(fboId); }
+export async function aiSearchOn(_fboId: number) { return true; } // open to every FBO (Nov 2026); the admin switch is gone
 function findOut(r: any): FboAiFind {
   const t = { name: r.name, description: r.description, tags: r.tags };
   return { id: num(r.id), category: r.category, name: r.name, description: r.description || "", address: r.address || "", website: r.website || "",
@@ -421,22 +421,6 @@ export function registerFboSpots(app: Express, o: { requireFbo: Mw; writeLimit: 
       res.json({ spotId: s.id, status: s.status, rec: recOut(rec) });
     } catch (e) { fail(res, e); }
   });
-  if (o.requireAdmin) {
-    app.get("/api/admin/fbo-ai-search", o.requireAdmin, async (_req, res) => {
-      const accounts = await rows(sql`SELECT id, name, icao FROM fbo_accounts ORDER BY id`);
-      res.json({ ...(await aiGate(true)), enabled: AI_ENABLED, accounts: accounts.map((a) => ({ id: num(a.id), name: a.name, icao: String(a.icao).toUpperCase() })) });
-    });
-    app.put("/api/admin/fbo-ai-search", o.requireAdmin, async (req, res) => {
-      const audience: AiGate["audience"] = req.body?.audience === "all" ? "all" : "pilot";
-      const fbos = (Array.isArray(req.body?.fbos) ? req.body.fbos : []).map(Number).filter((n: number) => Number.isInteger(n) && n > 0).slice(0, 200);
-      const v: AiGate = { audience, fbos };
-      await db().execute(sql`INSERT INTO app_settings (key, value) VALUES ('fbo_ai_search', ${JSON.stringify(v)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
-      gateCache = { at: Date.now(), v };
-      await logChange({ actor: (req as any).adminName || "Admin", kind: "admin", action: "fbo_ai_search", entity: "settings",
-        summary: audience === "all" ? "FBO portal AI place search opened to all FBOs" : `FBO portal AI place search: pilot FBOs only (${fbos.join(", ") || "none"})` });
-      res.json(v);
-    });
-  }
 
   /**
    * Bulk upload. Each row is matched to a listing already at the airport (recommend it), else to one of the FBO's own

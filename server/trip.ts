@@ -18,12 +18,8 @@ import type { Briefing, BriefingStop, User } from "@shared/schema";
 
 type Audience = "admins" | "members";
 let cache = { at: 0, v: "admins" as Audience };
-export async function tripAudience(): Promise<Audience> {
-  if (Date.now() - cache.at < 15_000) return cache.v;
-  const r = ((await db().execute(sql`SELECT value FROM app_settings WHERE key = 'trip_audience'`).catch(() => ({ rows: [] }))).rows[0] as any);
-  cache = { at: Date.now(), v: r?.value === "members" ? "members" : "admins" };
-  return cache.v;
-}
+// Launched to everyone: this switch was removed from Settings (Nov 2026).
+export async function tripAudience(): Promise<Audience> { return "members"; }
 
 let isSuper: (u?: User | null) => boolean = () => false;
 let userOfFn: (req: Request) => Promise<User | null | undefined> = async () => null;
@@ -145,13 +141,5 @@ export function registerTrip(app: Express, o: { userOf: (req: Request) => Promis
   app.get("/api/admin/trip", o.requireAdmin, async (_req, res) => {
     const n = (await db().execute(sql`SELECT COUNT(*)::int AS n, COUNT(*) FILTER (WHERE id IN (SELECT spot_id FROM reviews WHERE status = 'live'))::int AS rated FROM spots WHERE source = 'ai' AND status = 'live'`)).rows[0] as any;
     res.json({ audience: await tripAudience(), aiSpots: num(n?.n), aiRated: num(n?.rated) });
-  });
-  app.put("/api/admin/trip", o.requireAdmin, async (req, res) => {
-    const v: Audience = req.body?.audience === "members" ? "members" : "admins";
-    await db().execute(sql`INSERT INTO app_settings (key, value) VALUES ('trip_audience', ${v}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
-    cache = { at: Date.now(), v };
-    await logChange({ actor: (req as any).adminName || "Admin", kind: "admin", action: "trip_audience", entity: "settings",
-      summary: v === "members" ? "New navigation, Home trip card and AI-added listings opened to members" : "New navigation and AI-added listings back to admins only" });
-    res.json({ audience: v });
   });
 }

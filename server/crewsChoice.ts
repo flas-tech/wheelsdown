@@ -20,12 +20,8 @@ const KEYS = { rankArt: "rank_art_audience", choice: "crews_choice_audience" } a
 type Key = keyof typeof KEYS;
 const cache: Record<Key, { at: number; v: Audience }> = { rankArt: { at: 0, v: "admins" }, choice: { at: 0, v: "admins" } };
 
-export async function audience(k: Key): Promise<Audience> {
-  if (Date.now() - cache[k].at < 15_000) return cache[k].v;
-  const r = ((await db().execute(sql`SELECT value FROM app_settings WHERE key = ${KEYS[k]}`).catch(() => ({ rows: [] }))).rows[0] as any);
-  cache[k] = { at: Date.now(), v: r?.value === "members" ? "members" : "admins" };
-  return cache[k].v;
-}
+// Launched to everyone: this switch was removed from Settings (Nov 2026).
+export async function audience(_k: Key): Promise<Audience> { return "members"; }
 export const rankArtAudience = () => audience("rankArt");
 export const crewsChoiceAudience = () => audience("choice");
 
@@ -131,13 +127,6 @@ export function registerCrewsChoice(app: Express, o: {
     app.get(path, o.requireAdmin, async (_req, res) => {
       const extra = k === "choice" ? (await rows<any>(sql`SELECT COUNT(*)::int AS votes, COUNT(DISTINCT user_id)::int AS people FROM crews_choice_votes WHERE period = ${periodOf()}`))[0] : {};
       res.json({ audience: await audience(k), votes: num(extra?.votes), people: num(extra?.people) });
-    });
-    app.put(path, o.requireAdmin, async (req, res) => {
-      const v: Audience = req.body?.audience === "members" ? "members" : "admins";
-      await db().execute(sql`INSERT INTO app_settings (key, value) VALUES (${KEYS[k]}, ${v}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
-      cache[k] = { at: Date.now(), v };
-      await logChange({ actor: (req as any).adminName || "Admin", kind: "admin", action: KEYS[k], entity: "settings", summary: label[k][v === "members" ? 0 : 1] });
-      res.json({ audience: v });
     });
   }
 }

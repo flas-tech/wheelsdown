@@ -8,15 +8,17 @@ import { db } from "./db";
 import { logChange } from "./ops";
 
 export type Audience = "admins" | "members";
-export function makeSwitch(key: string, label: string) {
+export function makeSwitch(key: string, label: string, launched = false) {
   let cur = { at: 0, v: "admins" as Audience };
   const audience = async (): Promise<Audience> => {
+    if (launched) return "members"; // launched to everyone; no Settings switch
     if (Date.now() - cur.at < 15_000) return cur.v;
     const r = ((await db().execute(sql`SELECT value FROM app_settings WHERE key = ${key}`).catch(() => ({ rows: [] }))).rows[0] as any);
     cur = { at: Date.now(), v: r?.value === "members" ? "members" : "admins" };
     return cur.v;
   };
   const register = (app: Express, path: string, requireAdmin: (req: Request, res: Response, next: NextFunction) => any, count?: () => Promise<number>) => {
+    if (launched) return;
     void db().execute(sql`INSERT INTO app_settings (key, value) VALUES (${key}, 'admins') ON CONFLICT (key) DO NOTHING`).catch(() => {});
     app.get(path, requireAdmin, async (_req, res) => res.json({ audience: await audience(), votes: count ? await count().catch(() => 0) : 0, people: 0 }));
     app.put(path, requireAdmin, async (req, res) => {
@@ -31,5 +33,5 @@ export function makeSwitch(key: string, label: string) {
 }
 export const layoverTools = makeSwitch("layover_tools_audience", "Layover tools (hotel sheet, forecast, abroad card, delay alerts)");
 export const crewNetwork = makeSwitch("crew_network_audience", "Crew network (overlap alerts, trip crew chat, family link)");
-export const rateOnAdd = makeSwitch("rate_on_add_audience", "Rate while adding (stars and comment on the Add a spot form)");
+export const rateOnAdd = makeSwitch("rate_on_add_audience", "Rate while adding (stars and comment on the Add a spot form)", true);
 export const scheduleTools = makeSwitch("schedule_tools_audience", "Schedule tools (calendar import, alarms, offline trips, duty calculator)");

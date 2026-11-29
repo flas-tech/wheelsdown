@@ -268,30 +268,12 @@ export function NotificationSettings() {
   );
 }
 
-/** Admins: who push is open to. Instant, no deploy. */
+/** Admins: how many members use notifications (open to everyone; the switch is gone). */
 function AudienceNote() {
-  const { toast } = useToast();
-  const q = useQuery<{ audience: "admins" | "members"; devices: number; members: number; last24h: { kind: string; sent: number; failed: number }[] }>({ queryKey: ["/api/admin/push"], queryFn: async () => (await apiRequest("GET", "/api/admin/push")).json(), retry: false });
-  const m = useMutation({
-    mutationFn: async (audience: "admins" | "members") => (await apiRequest("PUT", "/api/admin/push", { audience })).json(),
-    onSuccess: (r: { audience: string }) => {
-      for (const k of ["/api/admin/push", "/api/push/config"]) queryClient.invalidateQueries({ queryKey: [k] });
-      toast({ title: r.audience === "members" ? "Notifications open to members" : "Notifications back to admins only" });
-    },
-    onError: (e) => toast({ title: "Couldn't change it", description: errText(e), variant: "destructive" }),
-  });
-  if (!q.data) return <p className="text-[11px] font-semibold uppercase tracking-wider text-primary">Admin preview</p>;
-  const live = q.data.audience === "members";
+  const q = useQuery<{ devices: number; members: number; last24h: { kind: string; sent: number; failed: number }[] }>({ queryKey: ["/api/admin/push"], queryFn: async () => (await apiRequest("GET", "/api/admin/push")).json(), retry: false });
+  if (!q.data) return null;
   const sent = q.data.last24h.reduce((a, r) => a + r.sent, 0), failed = q.data.last24h.reduce((a, r) => a + r.failed, 0);
-  return (
-    <div className="space-y-2 border-b border-dashed border-border pb-3" data-testid="row-push-audience">
-      <p className="text-[11px] font-semibold uppercase tracking-wider text-primary">{live ? "Open to members" : "Admin preview"}</p>
-      <div className="flex items-start justify-between gap-3">
-        <span><span className="block text-xs font-semibold">Open notifications to members</span><span className="block text-[11px] text-muted-foreground">{live ? "On: members are asked once, the next time they open the app." : "Off: only admins see this and get notifications."} {q.data.members} member{q.data.members === 1 ? "" : "s"} on {q.data.devices} device{q.data.devices === 1 ? "" : "s"}. Last 24 h: {sent} sent{failed ? `, ${failed} failed` : ""}.</span></span>
-        <Switch checked={live} disabled={m.isPending} onCheckedChange={(v) => { if (window.confirm(v ? "Let every member turn on notifications? The next time they open the app, they'll be asked once." : "Turn notifications back to admins only? Members stop getting them; their settings are kept.")) m.mutate(v ? "members" : "admins"); }} aria-label="Open notifications to members" data-testid="switch-push-audience" />
-      </div>
-    </div>
-  );
+  return <p className="border-b border-dashed border-border pb-3 text-[11px] text-muted-foreground" data-testid="row-push-audience">Admin: {q.data.members} member{q.data.members === 1 ? "" : "s"} on {q.data.devices} device{q.data.devices === 1 ? "" : "s"}. Last 24 h: {sent} sent{failed ? `, ${failed} failed` : ""}.</p>;
 }
 
 const ASK_KEY = "wd-push-ask";

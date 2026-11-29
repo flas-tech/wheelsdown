@@ -35,12 +35,8 @@ const APP_URL = (process.env.APP_URL || "https://getwheelsdown.com").replace(/\/
 // ---------------------------------------------------------------- launch switch
 export type Audience = "admins" | "members";
 let audCache = { at: 0, v: "admins" as Audience };
-export async function experienceAudience(): Promise<Audience> {
-  if (Date.now() - audCache.at < 15_000) return audCache.v;
-  const r = (await rows(sql`SELECT value FROM app_settings WHERE key = 'experience_audience'`).catch(() => []))[0];
-  audCache = { at: Date.now(), v: r?.value === "members" ? "members" : "admins" };
-  return audCache.v;
-}
+// Launched to everyone: this switch was removed from Settings (Nov 2026).
+export async function experienceAudience(): Promise<Audience> { return "members"; }
 /** One switch for the whole new experience: landing page, My Crew, Crew Up, Layover Today, Rate a spot and Crew Lounge. */
 export async function setLaunchAudience(v: Audience) {
   for (const key of ["experience_audience", "layover_audience", "lounge_audience"])
@@ -277,12 +273,6 @@ export function registerMyCrew(app: Express, o: { userOf: (req: Request) => Prom
 
   // ---------------------------------------------------------------- admin: launch switch and feedback replies
   app.get("/api/admin/launch", o.requireAdmin, async (_req, res) => res.json({ audience: await experienceAudience() }));
-  app.put("/api/admin/launch", o.requireAdmin, async (req, res) => {
-    const v = req.body?.audience === "members" ? "members" : "admins";
-    await setLaunchAudience(v);
-    await logChange({ actor: (req as any).adminName || "Admin", kind: "admin", action: "launch_audience", entity: "settings", summary: v === "members" ? "New landing page, My Crew, Crew Up and Crew Lounge opened to members" : "New landing page and its features switched back to admins only (members see the classic app)" });
-    res.json({ audience: v });
-  });
   /** Tell the member who sent feedback that it's handled. Lands in their Notifications and marks the feedback Done. */
   app.post("/api/admin/feedback/:id/notify", o.requireAdmin, async (req, res) => {
     const f = (await rows(sql`SELECT * FROM feedback WHERE id = ${Number(req.params.id)}`))[0];

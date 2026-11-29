@@ -6,7 +6,7 @@
  */
 import { makeSwitch } from "./switches";
 
-export const guestLimits = makeSwitch("guest_limits_audience", "Guest limits (sign up for crew tips, every crew note, ramp check details and crew profiles)");
+export const guestLimits = makeSwitch("guest_limits_audience", "Guest limits (sign up for crew tips, every crew note, ramp check details and crew profiles)", true);
 /** Crew notes a guest can read per place before the sign-up card. */
 export const GUEST_NOTES = 2;
 

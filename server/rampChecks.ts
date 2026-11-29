@@ -15,12 +15,8 @@ import { RAMP_AGENCIES, RAMP_WHEN, RAMP_ACTIVE_HOURS, RAMP_SHOW_DAYS, RAMP_HOT_D
 
 type Audience = "admins" | "members";
 let cur = { at: 0, v: "admins" as Audience };
-export async function rampChecksAudience(): Promise<Audience> {
-  if (Date.now() - cur.at < 15_000) return cur.v;
-  const r = ((await db().execute(sql`SELECT value FROM app_settings WHERE key = 'ramp_checks_audience'`).catch(() => ({ rows: [] }))).rows[0] as any);
-  cur = { at: Date.now(), v: r?.value === "members" ? "members" : "admins" };
-  return cur.v;
-}
+// Launched to everyone: this switch was removed from Settings (Nov 2026).
+export async function rampChecksAudience(): Promise<Audience> { return "members"; }
 const rows = async <T = any>(q: any) => ((await db().execute(q)).rows as T[]);
 const num = (v: unknown) => Number(v) || 0;
 const ICAO = /^[A-Z0-9]{3,4}$/;
@@ -166,12 +162,5 @@ export function registerRampChecks(app: Express, o: {
   app.get("/api/admin/ramp-checks", o.requireAdmin, async (_req, res) => {
     const n = num(((await rows(sql`SELECT COUNT(*)::int AS n FROM ramp_checks WHERE status = 'live' AND seen_at > ${Date.now() - RAMP_SHOW_DAYS * DAY}`).catch(() => [])) [0] as any)?.n);
     res.json({ audience: await rampChecksAudience(), votes: n, people: 0 });
-  });
-  app.put("/api/admin/ramp-checks", o.requireAdmin, async (req, res) => {
-    const v: Audience = req.body?.audience === "members" ? "members" : "admins";
-    await db().execute(sql`INSERT INTO app_settings (key, value) VALUES ('ramp_checks_audience', ${v}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
-    cur = { at: Date.now(), v };
-    await logChange({ actor: (req as any).adminName || "Admin", kind: "admin", action: "ramp_checks_audience", entity: "settings", entityId: 0, summary: v === "members" ? "Ramp check reports opened to members" : "Ramp check reports back to admins only" });
-    res.json({ audience: v });
   });
 }

@@ -58,12 +58,8 @@ async function ensure() {
 }
 
 let audCache = { at: 0, v: "admins" as PushAudience };
-export async function pushAudience(): Promise<PushAudience> {
-  if (Date.now() - audCache.at < 15_000) return audCache.v;
-  const r = (await rows(sql`SELECT value FROM app_settings WHERE key = 'push_audience'`).catch(() => []))[0];
-  audCache = { at: Date.now(), v: r?.value === "members" ? "members" : "admins" };
-  return audCache.v;
-}
+// Launched to everyone: this switch was removed from Settings (Nov 2026).
+export async function pushAudience(): Promise<PushAudience> { return "members"; }
 const allowed = async (userId: number) => isAdmin(userId) || (await pushAudience()) === "members";
 
 export async function prefsOf(userId: number): Promise<NotifyPrefs> {
@@ -227,14 +223,6 @@ export function registerPush(app: Express, o: { userOf: (req: Request) => Promis
     const day = Date.now() - 86_400_000;
     const sent = await rows(sql`SELECT kind, SUM(sent) AS sent, SUM(failed) AS failed, COUNT(*) AS n FROM push_log WHERE created_at > ${day} GROUP BY kind`);
     res.json({ audience: await pushAudience(), devices: num(subs[0]?.n), members: num(subs[0]?.users), last24h: sent.map((r) => ({ kind: r.kind, sent: num(r.sent), failed: num(r.failed), events: num(r.n) })) });
-  });
-  app.put("/api/admin/push", o.requireAdmin, async (req, res) => {
-    await ensure();
-    const v = req.body?.audience === "members" ? "members" : "admins";
-    await db().execute(sql`INSERT INTO app_settings (key, value) VALUES ('push_audience', ${v}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
-    audCache = { at: Date.now(), v };
-    await logChange({ actor: (req as any).adminName || "Admin", kind: "admin", action: "push_audience", entity: "settings", summary: v === "members" ? "Push notifications opened to members" : "Push notifications back to admins only" });
-    res.json({ audience: v });
   });
 }
 

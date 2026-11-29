@@ -28,13 +28,8 @@ const num = (v: unknown) => (v == null ? 0 : Number(v));
 const rows = async <T = any>(q: any) => ((await db().execute(q)).rows as T[]);
 
 let audienceCache: { at: number; v: LoungeAudience } | null = null;
-export async function loungeAudience(): Promise<LoungeAudience> {
-  if (audienceCache && Date.now() - audienceCache.at < 30_000) return audienceCache.v;
-  const r = (await rows(sql`SELECT value FROM app_settings WHERE key = 'lounge_audience'`))[0];
-  const v: LoungeAudience = r?.value === "members" ? "members" : "admins";
-  audienceCache = { at: Date.now(), v };
-  return v;
-}
+// Launched to everyone: this switch was removed from Settings (Nov 2026).
+export async function loungeAudience(): Promise<LoungeAudience> { return "members"; }
 
 /** Helpful votes each member has received from others, for the status ladder. Empty until Crew Lounge opens to members. */
 export async function loungeHelpfulForPoints(): Promise<Map<number, number>> {

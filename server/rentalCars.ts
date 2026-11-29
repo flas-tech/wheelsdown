@@ -18,9 +18,9 @@ async function refresh() {
   } catch { /* keep last value */ }
   return cur.v;
 }
-export async function rentalCarsAudience(): Promise<Audience> { return Date.now() - cur.at < 15_000 ? cur.v : refresh(); }
+export async function rentalCarsAudience(): Promise<Audience> { return "members"; } // open to everyone (Nov 2026); the Settings switch is gone
 /** Sync read for storage queries: true once cars are open to members. */
-export function carsOpenNow() { if (Date.now() - cur.at > 15_000) void refresh(); return cur.v === "members"; }
+export function carsOpenNow() { return true; }
 
 export function registerRentalCars(app: Express, o: {
   userOf: (req: Request) => Promise<User | null | undefined>; isSuperAdmin: (u?: User | null) => boolean;
@@ -30,13 +30,6 @@ export function registerRentalCars(app: Express, o: {
   app.get("/api/admin/rental-cars", o.requireAdmin, async (_req, res) => {
     const n = ((await db().execute(sql`SELECT COUNT(*)::int AS n FROM spots WHERE category = 'car' AND status = 'live'`)).rows[0] as any)?.n || 0;
     res.json({ audience: await rentalCarsAudience(), votes: n, people: 0 });
-  });
-  app.put("/api/admin/rental-cars", o.requireAdmin, async (req, res) => {
-    const v: Audience = req.body?.audience === "members" ? "members" : "admins";
-    await db().execute(sql`INSERT INTO app_settings (key, value) VALUES ('rental_cars_audience', ${v}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
-    cur = { at: Date.now(), v };
-    await logChange({ actor: (req as any).adminName || "Admin", kind: "admin", action: "rental_cars_audience", entity: "settings", summary: v === "members" ? "Rental cars opened to members" : "Rental cars back to admins only" });
-    res.json({ audience: v });
   });
 }
 /** Can this request see car listings? */

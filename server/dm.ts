@@ -31,12 +31,8 @@ const DAY = 86400_000;
 const inList = (ids: number[]) => sql.join(ids.map((i) => sql`${i}`), sql`, `);
 
 let audCache = { at: 0, v: "admins" as DmAudience };
-export async function dmAudience(): Promise<DmAudience> {
-  if (Date.now() - audCache.at < 15_000) return audCache.v;
-  const r = (await rows(sql`SELECT value FROM app_settings WHERE key = 'dm_audience'`).catch(() => []))[0];
-  audCache = { at: Date.now(), v: r?.value === "members" ? "members" : "admins" };
-  return audCache.v;
-}
+// Launched to everyone: this switch was removed from Settings (Nov 2026).
+export async function dmAudience(): Promise<DmAudience> { return "members"; }
 
 export async function ensureDmTables() {
   await db().execute(sql`CREATE TABLE IF NOT EXISTS dm_devices (id serial PRIMARY KEY, user_id integer NOT NULL, enc_pub text NOT NULL, sig_pub text NOT NULL,
@@ -167,14 +163,6 @@ export function registerDm(app: Express, o: { userOf: (req: Request) => Promise<
     // counts only; there is nothing readable to show
     const n = (await rows(sql`SELECT (SELECT COUNT(*)::int FROM dm_messages) AS msgs, (SELECT COUNT(*)::int FROM dm_conversations) AS convs, (SELECT COUNT(DISTINCT user_id)::int FROM dm_devices WHERE revoked = false) AS people`))[0] || {};
     res.json({ audience: await dmAudience(), messages: num(n.msgs), conversations: num(n.convs), people: num(n.people) });
-  });
-  app.put("/api/admin/dm", o.requireAdmin, async (req, res) => {
-    const v: DmAudience = req.body?.audience === "members" ? "members" : "admins";
-    await db().execute(sql`INSERT INTO app_settings (key, value) VALUES ('dm_audience', ${v}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
-    audCache = { at: Date.now(), v };
-    await logChange({ actor: (req as any).adminName || "Admin", kind: "admin", action: "dm_audience", entity: "settings",
-      summary: v === "members" ? "Private messages opened to members" : "Private messages back to admins only" });
-    res.json({ audience: v });
   });
 
   // ---- devices (public keys only)

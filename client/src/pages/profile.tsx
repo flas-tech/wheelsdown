@@ -443,60 +443,25 @@ export function PreviewCard() {
         <Link href="/start" className="inline-flex h-9 items-center rounded-full taxi-sign px-3.5 text-xs font-semibold hover-elevate" data-testid="link-preview-start">Open home screen</Link>
         {exp && <button type="button" onClick={() => setExperience(null)} className="inline-flex h-9 items-center rounded-full border border-border px-3.5 text-xs font-semibold hover-elevate" data-testid="button-preview-classic">Back to classic</button>}
       </div>
-      {me?.isAdmin && <LaunchSwitch />}
     </section>
   );
 }
 
-/** Four-tab layout preview: what it is, and (admins) the switch that opens it to members. */
-function TripCardAdmin({ adminOnly, admin }: { adminOnly: boolean; admin: boolean }) {
-  if (!admin && !adminOnly) return null;
+/** Admins: the features still in admin preview. Everything that launched to members no longer has a switch. */
+function TripCardAdmin({ admin }: { adminOnly: boolean; admin: boolean }) {
+  if (!admin) return null;
   return (
-    <section className={cn("rounded-2xl bg-card px-4 py-3", adminOnly ? "border border-dashed border-primary/60" : "border border-card-border")} data-testid="card-trip-preview">
-      {adminOnly && <p className="text-[11px] font-semibold uppercase tracking-wider text-primary">Admin preview</p>}
-      <p className="mt-0.5 text-sm font-semibold">Home and four tabs</p>
-      <p className="text-xs text-muted-foreground">Home, Briefs, Spots and Crew on every page. Home walks you through the trip: plan, find spots, add spots, rate. AI picks you keep in a saved brief become AI-added listings.{adminOnly ? " Members don't see any of this yet." : ""}</p>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <Link href="/home" className="inline-flex h-9 items-center rounded-full taxi-sign px-3.5 text-xs font-semibold hover-elevate" data-testid="link-trip-preview-home">Open Home</Link>
-      </div>
-      {admin && <TripSwitch />}
-      {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Private messages</p><DmSwitch /></>}
-      {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">FBOs on trip sheets and Crew Up</p><FboCardsSwitch /></>}
-      {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Rank mascots and one-liners</p><SimpleAudienceSwitch api="/api/admin/rank-art" testId="rank-art" onText="On: members see the pelican mascot and a one-line role for each rank." offText="Off: only admins see the rank mascots." confirmOn="Show the rank mascots and one-liners to all members?" confirmOff="Hide the rank mascots from members?" /></>}
-      {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Crews' Choice voting</p><SimpleAudienceSwitch api="/api/admin/crews-choice" testId="crews-choice" onText="On: members can vote one place to eat per field each month." offText="Off: only admins can vote and see results." confirmOn="Open Crews' Choice voting to all members?" confirmOff="Hide Crews' Choice from members? Votes are kept." extra={(d) => `${d.votes} vote${d.votes === 1 ? "" : "s"} from ${d.people} crew this month.`} /></>}
-      {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Rental cars</p><SimpleAudienceSwitch api="/api/admin/rental-cars" testId="rental-cars" onText="On: members can browse and add rental cars (the Cars type)." offText="Off: only admins see and add rental cars." confirmOn="Open rental cars to all members?" confirmOff="Hide rental cars from members? Car listings are kept." extra={(d) => `${d.votes} car listing${d.votes === 1 ? "" : "s"} live.`} /></>}
-      {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Ramp check reports</p><SimpleAudienceSwitch api="/api/admin/ramp-checks" testId="ramp-checks" onText="On: members see and post ramp check reports on FBO intel." offText="Off: only admins see and post ramp check reports." confirmOn="Open ramp check reports to all members?" confirmOff="Hide ramp check reports from members? Reports are kept." extra={(d) => `${d.votes} report${d.votes === 1 ? "" : "s"} in the last 30 days.`} /></>}
+    <section className="rounded-2xl border border-dashed border-primary/60 bg-card px-4 py-3" data-testid="card-trip-preview">
+      <p className="text-[11px] font-semibold uppercase tracking-wider text-primary">Admin preview</p>
+      <p className="mt-0.5 text-sm font-semibold">Features still being tested</p>
+      <p className="text-xs text-muted-foreground">Only admins see these until you switch them on. Everything else in Wheelsdown is on for everyone.</p>
       {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Layover tools</p><SimpleAudienceSwitch api="/api/admin/layover-tools" testId="layover-tools" onText="On: members see the crew hotel sheet and shuttle call, 10-day forecast and TAF, abroad card, and FAA delay alerts." offText="Off: only admins see the hotel sheet, forecast, abroad card and delay alerts." confirmOn="Open layover tools to all members?" confirmOff="Hide layover tools from members? Hotel details are kept." extra={(d) => `${d.votes} hotel${d.votes === 1 ? "" : "s"} with crew details.`} /></>}
       {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Crew network</p><SimpleAudienceSwitch api="/api/admin/crew-network" testId="crew-network" onText="On: members get overlap alerts with My Crew, trip crew chat and the family link." offText="Off: only admins see overlaps, trip crew chat and the family link. Family links of members stop working." confirmOn="Open crew network to all members?" confirmOff="Hide crew network from members? Members' family links stop working." extra={(d) => `${d.votes} member${d.votes === 1 ? "" : "s"} using overlaps or a family link.`} /></>}
       {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Schedule tools</p><SimpleAudienceSwitch api="/api/admin/schedule-tools" testId="schedule-tools" onText="On: members can import trips (paste or calendar file), add trip sheets to their calendar with alarms, keep trip sheets offline, and use the duty and rest calculator." offText="Off: only admins see trip import, calendar alarms, offline trip sheets and the duty calculator." confirmOn="Open schedule tools to all members?" confirmOff="Hide schedule tools from members? Offline copies on their devices are removed next time they open the app." /></>}
-      {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Rate while adding</p><SimpleAudienceSwitch api="/api/admin/rate-on-add" testId="rate-on-add" onText="On: members can give stars and a comment on the Add a spot form, posted as their rating with the listing." offText="Off: only admins see stars on the Add a spot form; members save first, then rate." confirmOn="Let all members rate while adding a spot?" confirmOff="Hide the stars on Add a spot from members? Ratings already posted are kept." /></>}
-      {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Guest limits</p><SimpleAudienceSwitch api="/api/admin/guest-limits" testId="guest-limits" label="Limit what guests see" onText="On: people without an account see listings, ratings and the first 2 crew notes per place. Crew tips, addresses, websites, the rest of the notes, ramp check details and crew profiles ask them to sign up." offText="Off: people without an account see everything members can read." confirmOn="Limit what people without an account can see?" confirmOff="Show guests everything again?" /></>}
-      {admin && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Earlier switch: My Crew, Crew Up, Lounge</p><LaunchSwitch /></>}
     </section>
   );
 }
 
-/** Admins: open the four tabs, Home and AI-added listings to members (app_settings trip_audience). Instant, no deploy. */
-function TripSwitch() {
-  const { toast } = useToast();
-  const q = useQuery<{ audience: "admins" | "members"; aiSpots: number; aiRated: number }>({ queryKey: ["/api/admin/trip"], queryFn: async () => (await apiRequest("GET", "/api/admin/trip")).json(), retry: false });
-  const m = useMutation({
-    mutationFn: async (audience: "admins" | "members") => (await apiRequest("PUT", "/api/admin/trip", { audience })).json(),
-    onSuccess: (r: { audience: string }) => {
-      for (const k of ["/api/admin/trip", "/api/features", "/api/search", "/api/preview/trip"]) queryClient.invalidateQueries({ queryKey: [k] });
-      toast({ title: r.audience === "members" ? "Open to members" : "Back to admins only", description: r.audience === "members" ? "Members get Home, the four tabs and AI-added listings." : "Members get the current navigation again. AI-added listings are hidden from them; nothing is deleted." });
-    },
-    onError: (e: Error) => toast({ title: "Couldn't change it", description: e.message, variant: "destructive" }),
-  });
-  if (!q.data) return null;
-  const live = q.data.audience === "members";
-  return (
-    <div className="mt-3 flex items-start justify-between gap-3 border-t border-dashed border-border pt-3" data-testid="row-trip-switch">
-      <span><span className="block text-xs font-semibold">Open to members</span><span className="block text-[11px] text-muted-foreground">{live ? "On: members have Home, four tabs and AI-added listings." : "Off: only admins see it."} {q.data.aiSpots} AI-added listing{q.data.aiSpots === 1 ? "" : "s"}, {q.data.aiRated} rated by crew.</span></span>
-      <Switch checked={live} disabled={m.isPending} onCheckedChange={(v) => { if (window.confirm(v ? "Open Home, the four tabs and AI-added listings to all members?" : "Put members back on the current navigation and hide AI-added listings from them?")) m.mutate(v ? "members" : "admins"); }} data-testid="switch-trip" aria-label="Open the four tabs to members" />
-    </div>
-  );
-}
 
 /** Admins: a plain admins/members switch for a preview feature (rank mascots, Crews' Choice). Instant, no deploy. */
 function SimpleAudienceSwitch({ api, testId, onText, offText, confirmOn, confirmOff, extra, label }: { api: string; testId: string; onText: string; offText: string; confirmOn: string; confirmOff: string; extra?: (d: { votes: number; people: number }) => string; label?: string }) {
@@ -520,68 +485,5 @@ function SimpleAudienceSwitch({ api, testId, onText, offText, confirmOn, confirm
   );
 }
 
-/** Admins: show participating FBOs (live portal accounts) on members' trip sheets and Crew Up plans (app_settings fbo_cards_audience). */
-function FboCardsSwitch() {
-  const { toast } = useToast();
-  const q = useQuery<{ audience: "admins" | "members"; fbos: number; airports: number }>({ queryKey: ["/api/admin/fbo-cards"], queryFn: async () => (await apiRequest("GET", "/api/admin/fbo-cards")).json(), retry: false });
-  const m = useMutation({
-    mutationFn: async (audience: "admins" | "members") => (await apiRequest("PUT", "/api/admin/fbo-cards", { audience })).json(),
-    onSuccess: (r: { audience: string }) => {
-      for (const k of ["/api/admin/fbo-cards", "/api/fbos-at", "/api/briefings"]) queryClient.invalidateQueries({ queryKey: [k] });
-      toast({ title: r.audience === "members" ? "FBO cards open to members" : "FBO cards back to admins only", description: r.audience === "members" ? "Members see participating FBOs on trip sheets and Crew Up." : "Only admins see FBO cards." });
-    },
-    onError: (e: Error) => toast({ title: "Couldn't change it", description: e.message, variant: "destructive" }),
-  });
-  if (!q.data) return null;
-  const live = q.data.audience === "members";
-  return (
-    <div className="mt-1 flex items-start justify-between gap-3 pt-1" data-testid="row-fbo-cards-switch">
-      <span><span className="block text-xs font-semibold">Open to members</span><span className="block text-[11px] text-muted-foreground">{live ? "On: members see FBO cards." : "Off: only admins see FBO cards."} {q.data.fbos} live FBO{q.data.fbos === 1 ? "" : "s"} at {q.data.airports} airport{q.data.airports === 1 ? "" : "s"}.</span></span>
-      <Switch checked={live} disabled={m.isPending} onCheckedChange={(v) => { if (window.confirm(v ? "Show participating FBOs to all members?" : "Hide FBO cards from members?")) m.mutate(v ? "members" : "admins"); }} data-testid="switch-fbo-cards" aria-label="Show FBO cards to members" />
-    </div>
-  );
-}
 
-/** Admins: open private messages to members (app_settings dm_audience). Counts only: messages are end-to-end encrypted. */
-function DmSwitch() {
-  const { toast } = useToast();
-  const q = useQuery<{ audience: "admins" | "members"; messages: number; conversations: number; people: number }>({ queryKey: ["/api/admin/dm"], queryFn: async () => (await apiRequest("GET", "/api/admin/dm")).json(), retry: false });
-  const m = useMutation({
-    mutationFn: async (audience: "admins" | "members") => (await apiRequest("PUT", "/api/admin/dm", { audience })).json(),
-    onSuccess: (r: { audience: string }) => {
-      for (const k of ["/api/admin/dm", "/api/dm/config"]) queryClient.invalidateQueries({ queryKey: [k] });
-      toast({ title: r.audience === "members" ? "Messages open to members" : "Messages back to admins only", description: r.audience === "members" ? "Members can message their crew and talk in Crew Up threads." : "Members can't open Messages. Nothing is deleted." });
-    },
-    onError: (e: Error) => toast({ title: "Couldn't change it", description: e.message, variant: "destructive" }),
-  });
-  if (!q.data) return null;
-  const live = q.data.audience === "members";
-  return (
-    <div className="mt-1 flex items-start justify-between gap-3 pt-1" data-testid="row-dm-switch">
-      <span><span className="block text-xs font-semibold">Open to members</span><span className="block text-[11px] text-muted-foreground">{live ? "On: members can message their crew." : "Off: only admins can use Messages."} {q.data.messages} message{q.data.messages === 1 ? "" : "s"} in {q.data.conversations} conversation{q.data.conversations === 1 ? "" : "s"}, {q.data.people} people set up. End-to-end encrypted, so nobody here can read them.</span></span>
-      <Switch checked={live} disabled={m.isPending} onCheckedChange={(v) => { if (window.confirm(v ? "Open private messages to all members?" : "Close Messages for members? Nothing is deleted.")) m.mutate(v ? "members" : "admins"); }} data-testid="switch-dm" aria-label="Open private messages to members" />
-    </div>
-  );
-}
 
-/** Admins: the one switch that opens (or closes) the new landing page and its features for members. Instant, no deploy. */
-function LaunchSwitch() {
-  const { toast } = useToast();
-  const q = useQuery<{ audience: "admins" | "members" }>({ queryKey: ["/api/admin/launch"], queryFn: async () => (await apiRequest("GET", "/api/admin/launch")).json(), retry: false });
-  const m = useMutation({
-    mutationFn: async (audience: "admins" | "members") => (await apiRequest("PUT", "/api/admin/launch", { audience })).json(),
-    onSuccess: (r: { audience: string }) => {
-      for (const k of ["/api/admin/launch", "/api/features", "/api/lounge", "/api/preview/today"]) queryClient.invalidateQueries({ queryKey: [k] });
-      toast({ title: r.audience === "members" ? "Open to members" : "Back to admins only", description: r.audience === "members" ? "Members get the new home screen, My Crew, Crew Up and the Crew Lounge." : "Members see the classic app again. Nothing they posted is lost." });
-    },
-    onError: (e: Error) => toast({ title: "Couldn't change it", description: e.message, variant: "destructive" }),
-  });
-  if (!q.data) return null;
-  const live = q.data.audience === "members";
-  return (
-    <div className="mt-3 flex items-start justify-between gap-3 border-t border-dashed border-border pt-3" data-testid="row-launch-switch">
-      <span><span className="block text-xs font-semibold">Open to members</span><span className="block text-[11px] text-muted-foreground">{live ? "On: members see the new home screen and its features. Turn off to put everyone back on the classic app." : "Off: only admins see it."}</span></span>
-      <Switch checked={live} disabled={m.isPending} onCheckedChange={(v) => { if (window.confirm(v ? "Open the new home screen, My Crew, Crew Up and the Crew Lounge to all members?" : "Put members back on the classic app? Their crew, plans and posts are kept.")) m.mutate(v ? "members" : "admins"); }} data-testid="switch-launch" aria-label="Open to members" />
-    </div>
-  );
-}

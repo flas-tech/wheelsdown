@@ -31,12 +31,8 @@ const HOUR = 3600_000;
 
 // ---------------------------------------------------------------- audience
 let audCache = { at: 0, v: "admins" as "admins" | "members" };
-async function audience() {
-  if (Date.now() - audCache.at < 30_000) return audCache.v;
-  const r = (await rows(sql`SELECT value FROM app_settings WHERE key = 'layover_audience'`).catch(() => []))[0];
-  audCache = { at: Date.now(), v: r?.value === "members" ? "members" : "admins" };
-  return audCache.v;
-}
+// Launched to everyone: this switch was removed from Settings (Nov 2026).
+async function audience(): Promise<"admins" | "members"> { return "members"; }
 
 export async function ensureLayoverTables() {
   await db().execute(sql`CREATE TABLE IF NOT EXISTS meetups (id serial PRIMARY KEY, user_id integer NOT NULL, icao text NOT NULL, note text NOT NULL DEFAULT '',

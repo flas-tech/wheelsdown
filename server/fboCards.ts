@@ -32,12 +32,8 @@ export type FboCard = {
 };
 
 let audCache = { at: 0, v: "admins" as Audience };
-export async function fboCardsAudience(): Promise<Audience> {
-  if (Date.now() - audCache.at < 15_000) return audCache.v;
-  const r = (await rows(sql`SELECT value FROM app_settings WHERE key = 'fbo_cards_audience'`).catch(() => []))[0];
-  audCache = { at: Date.now(), v: r?.value === "members" ? "members" : "admins" };
-  return audCache.v;
-}
+// Launched to everyone: this switch was removed from Settings (Nov 2026).
+export async function fboCardsAudience(): Promise<Audience> { return "members"; }
 let isSuper: (u?: User | null) => boolean = () => false;
 /** Does this crew member (or the owner of a shared brief) see FBO cards? */
 export async function fboCardsOpenFor(userId?: number | null) {
@@ -94,13 +90,5 @@ export function registerFboCards(app: Express, o: { userOf: (req: Request) => Pr
   app.get("/api/admin/fbo-cards", o.requireAdmin, async (_req, res) => {
     const n = (await rows(sql`SELECT COUNT(*) AS n, COUNT(DISTINCT icao) AS a FROM fbo_accounts WHERE status = 'active' AND verified_at IS NOT NULL AND reviewed_at IS NOT NULL`).catch(() => []))[0];
     res.json({ audience: await fboCardsAudience(), fbos: num(n?.n), airports: num(n?.a) });
-  });
-  app.put("/api/admin/fbo-cards", o.requireAdmin, async (req, res) => {
-    const v: Audience = req.body?.audience === "members" ? "members" : "admins";
-    await db().execute(sql`INSERT INTO app_settings (key, value) VALUES ('fbo_cards_audience', ${v}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
-    audCache = { at: Date.now(), v };
-    await logChange({ actor: (req as any).adminName || "Admin", kind: "admin", action: "fbo_cards_audience", entity: "settings",
-      summary: v === "members" ? "Participating FBO cards opened to members" : "Participating FBO cards back to admins only" });
-    res.json({ audience: v });
   });
 }
