@@ -269,20 +269,19 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json({ ok: true });
   });
   app.get("/api/me/contributions", requireUser, async (req, res) => res.json(await storage.userContributions((req as any).user.id)));
-  // signed out: names, ranks and points only; home bases, bios and interests are for members (audit WD-1)
-  const forGuest = <T extends { homeBase?: string; bio?: string; interests?: string[]; aircraft?: string; handle?: string }>(u: T): T => ({ ...u, homeBase: "", bio: "", interests: [], aircraft: "", handle: "" });
-  app.get("/api/crew", async (req, res) => { const list = await storage.publicUsers(); res.json((await userOf(req)) ? list : list.map(forGuest)); });
+  // the crew list and leaderboard are for signed-in members (audit WD-1, owner's decision Nov 29)
+  const membersOnly = { message: "Sign in to see the crew leaderboard.", guestLimited: true };
+  app.get("/api/crew", async (req, res) => (await userOf(req)) ? res.json(await storage.publicUsers()) : res.status(401).json(membersOnly));
   app.get("/api/club", async (_req, res) => res.json(await storage.wrightClub()));
   /** Full leaderboard: ?q= name or handle, ?base= home airport (any form), paged with offset/limit. */
   app.get("/api/leaderboard", async (req, res) => {
-    const member = !!(await userOf(req));
-    const r = await storage.leaderboard({
-      q: String(req.query.q || "").slice(0, 60), base: member ? String(req.query.base || "").slice(0, 4) : "",
+    if (!(await userOf(req))) return res.status(401).json(membersOnly);
+    res.json(await storage.leaderboard({
+      q: String(req.query.q || "").slice(0, 60), base: String(req.query.base || "").slice(0, 4),
       offset: Number(req.query.offset) || 0, limit: Number(req.query.limit) || 50, around: Number(req.query.around) || undefined,
-    });
-    res.json(member ? r : { ...r, rows: r.rows.map(forGuest), around: r.around ? { ...r.around, rows: r.around.rows.map(forGuest) } : null });
+    }));
   });
-  app.get("/api/leaderboard/bases", async (req, res) => res.json((await userOf(req)) ? await storage.homeBases() : []));
+  app.get("/api/leaderboard/bases", async (req, res) => (await userOf(req)) ? res.json(await storage.homeBases()) : res.status(401).json(membersOnly));
 
   // ---------- favorites (private, no points) ----------
   // the newest release notes this member has seen (so What's new shows once per release, on any device)

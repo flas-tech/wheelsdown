@@ -6,6 +6,7 @@ import { TIERS, type PublicUser } from "@shared/tiers";
 import { useAuth, Insignia, TierChip } from "@/lib/auth";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { GuestLock } from "@/lib/guest";
 import { TierLadder } from "./profile";
 import { CrewsChoiceCard } from "@/lib/crewsChoice";
 import { CrewAvatar } from "@/lib/aircraft";
@@ -36,18 +37,29 @@ export default function CrewPage() {
   if (dq) params.set("q", dq);
   if (dbase.length >= 3) params.set("base", dbase);
   if (!filtered && me) params.set("around", String(me.id));
-  const { data: first, isLoading, isFetching } = useQuery<Board>({ queryKey: [`/api/leaderboard?${params}`], placeholderData: keepPreviousData, staleTime: 30_000 });
+  const { data: first, isLoading, isFetching } = useQuery<Board>({ enabled: !!me, queryKey: [`/api/leaderboard?${params}`], placeholderData: keepPreviousData, staleTime: 30_000 });
   const rows = first?.rows || [];
-  const { data: top } = useQuery<Board>({ queryKey: ["/api/leaderboard?offset=0&limit=50"], staleTime: 30_000 });
+  const { data: top } = useQuery<Board>({ enabled: !!me, queryKey: ["/api/leaderboard?offset=0&limit=50"], staleTime: 30_000 });
   const pelicans = (top?.rows || []).filter((u) => u.tierId === "grand_pelican");
   const { data: mine } = useQuery<{ rank: number; user: PublicUser }>({ queryKey: [`/api/crew/${me?.id}`], enabled: !!me, staleTime: 30_000 });
-  const { data: bases } = useQuery<{ code: string; n: number }[]>({ queryKey: ["/api/leaderboard/bases"] });
+  const { data: bases } = useQuery<{ code: string; n: number }[]>({ enabled: !!me, queryKey: ["/api/leaderboard/bases"] });
   const baseHints = base.trim().length >= 1 ? (bases || []).filter((b) => b.code.startsWith(base.trim().toUpperCase()) && b.code !== base.trim().toUpperCase()).slice(0, 5) : [];
   const around = !filtered ? first?.around : null;
   const gap = around && around.rows.length ? around.rows[0] && (around.position - (around.rows.findIndex((u) => u.id === me?.id) + 1)) - TOP : 0;
   const myIdx = around ? around.rows.findIndex((u) => u.id === me?.id) : -1;
   const ahead = myIdx > 0 ? around!.rows[myIdx - 1] : null;
   const meRow = myIdx >= 0 ? around!.rows[myIdx] : null;
+
+  // members only (audit WD-1): signed-out visitors get a sign-up prompt instead of the board
+  if (!me) return (
+    <div className="space-y-5" data-testid="crew-guest">
+      <header>
+        <h1 className="text-xl font-semibold">Crew leaderboard</h1>
+        <p className="text-sm text-muted-foreground mt-1">Everyone keeping the network vetted, ranked by points.</p>
+      </header>
+      <GuestLock testId="guest-lock-leaderboard" text="The leaderboard is for members. Sign up free to see where crews rank and to start earning points." reason="Create a free account to see the crew leaderboard." />
+    </div>
+  );
 
   return (
     <div className="space-y-5">

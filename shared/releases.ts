@@ -3,7 +3,7 @@ export type Release = { date: string; sha?: string; title: string; notes: string
 
 export const RELEASES: Release[] = [
   { date: "2026-11-29", title: "Audit fixes: privacy, fair votes, current weather, safer email changes", notes: [
-    "From the Nov 29 audit (Wheelsdown items only). Signed out visitors see names, ranks and points on Crew and the leaderboard, but no home bases, bios, interests, aircraft or handles; the home-base filter is for members (WD-1). Anonymous members' home base and aircraft are hidden on every list.",
+    "From the Nov 29 audit (Wheelsdown items only). The crew leaderboard is now members only: signed-out visitors get a sign-up prompt, and /api/crew, /api/leaderboard and /api/leaderboard/bases answer 401 without sign-in (WD-1, owner's call). Anonymous members' home base and aircraft are hidden on every list.",
     "Votes: you can't vote on your own listing or rating, votes on missing or not-yet-live items are refused, and only votes on real live items by someone else count toward points. The poster's own vote no longer counts toward Vetted (WD-3, WD-8).",
     "Downvote holds: only members whose accounts are at least a week old (not the poster) count toward pulling a listing into review, and each hold is written to the moderation log so an admin can approve it back (WD-3).",
     "Admin: the footer Admin link shows only to admins; the admin key is accepted only in the request header, not in a link, and the CSV export downloads with the header (WD-6).",
@@ -16,7 +16,7 @@ export const RELEASES: Release[] = [
     "Readability: pinch zoom is back, the yellow accent text is darker on light screens (bright on dark panels and in dark mode), and sign-in fields have labels (WD-20).",
     "Phones: search filters fold into a Filters button and the top ad moves into the list, so results come first (WD-21). Home says Free layover guide for business aviation crews (WD-24).",
     "Closest sorting puts listings with no known distance last; ending or cancelling a Crew Up plan asks first (WD-32). House ad reads Reach business aviation crews (WD-5). The GitHub Pages demo is noindex with a sample-data banner linking to getwheelsdown.com (WD-27).",
-    "Rollback: redeploy 721b017.",
+    "Rollback: redeploy fdf56ef (the FBO portal release before this), or 721b017 for the release before both.",
   ] },
   { date: "2026-11-22", title: "Moderation: clear choices for duplicate listings", notes: [
     "A new listing the AI flags as a duplicate now shows Combine, Add as separate location and Send to <original author> instead of Approve / Deny.",
